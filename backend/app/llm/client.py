@@ -171,9 +171,11 @@ def _retry_after_ms(response: httpx.Response) -> int:
     return 0
 
 
-async def ask_structured_json(*,provider:str,model:str,system_prompt:str,user_message:str,operation:str,packets:int=1,candidates:int=0,max_completion_tokens:int|None=None) -> dict:
+async def ask_structured_json(*,provider:str,model:str,system_prompt:str,user_message:str,operation:str,packets:int=1,candidates:int=0,max_completion_tokens:int|None=None,images:list[dict[str,str]]|None=None) -> dict:
+    if images and provider not in {'openrouter', 'gemini'}:
+        raise ValueError('Выбранный провайдер не поддерживает передачу изображений в этом клиенте.')
     usage=empty_usage(); usage['packets']=packets; usage['candidates']=candidates
-    estimated=estimate_tokens(system_prompt+'\n'+user_message)
+    estimated=estimate_tokens(system_prompt+'\n'+user_message) + len(images or []) * env_int('LLM_IMAGE_TOKEN_RESERVATION', 2048)
     max_attempts=adaptive_attempt_limit(provider, estimated)
     last_error: BaseException | None=None
     for attempt in range(1,max_attempts+1):
@@ -181,9 +183,9 @@ async def ask_structured_json(*,provider:str,model:str,system_prompt:str,user_me
         usage['rateLimitWaitMs']+=reservation.wait_ms; usage['requests']+=1; usage['estimatedInputTokens']+=estimated
         started=time.monotonic()
         try:
-            if provider=='openrouter': raw,trace=await _openrouter(model,system_prompt,user_message,operation,False,usage,max_completion_tokens)
+            if provider=='openrouter': raw,trace=await _openrouter(model,system_prompt,user_message,operation,False,usage,max_completion_tokens,**({'images': images} if images else {}))
             elif provider=='host': raw,trace=await _host(model,system_prompt,user_message,operation)
-            else: raw,trace=await _gemini(model,system_prompt,user_message,operation)
+            else: raw,trace=await _gemini(model,system_prompt,user_message,operation,**({'images': images} if images else {}))
             usage['traces'].append(trace)
             try:
                 value = parse_json(raw)
@@ -214,7 +216,7 @@ async def ask_structured_json(*,provider:str,model:str,system_prompt:str,user_me
     raise last_error
 
 
-async def _openrouter(model:str,system:str,user:str,operation:str,compat:bool,usage:dict,max_completion_tokens:int|None=None) -> tuple[str,dict]:
+async def _openrouter(model:str,system:str,user:str,operation:str,compat:bool,usage:dict,max_completion_tokens:int|None=None,images:list[dict[str,str]]|None=None) -> tuple[str,dict]:
     key=os.getenv('OPENROUTER_API_KEY','').strip()
     if not key: raise ModelHttpError('OPENROUTER_API_KEY не задан.',401,provider_code='missing_api_key',provider_name='OpenRouter')
     base=os.getenv('OPENROUTER_API_BASE_URL','https://openrouter.ai').rstrip('/')
@@ -224,7 +226,8 @@ async def _openrouter(model:str,system:str,user:str,operation:str,compat:bool,us
     def body(compat_mode:bool):
         pref={'allow_fallbacks':True,'require_parameters':False if compat_mode else env_bool('OPENROUTER_REQUIRE_PARAMETERS',False),'data_collection':'deny' if os.getenv('OPENROUTER_DATA_COLLECTION','allow').strip().lower()=='deny' else 'allow'}
         if env_bool('OPENROUTER_ZDR',False): pref['zdr']=True
-        result={'model':model,'messages':[{'role':'system','content':system},{'role':'user','content':user}],'temperature':0.05,'max_completion_tokens':max_completion_tokens or env_int('OPENROUTER_MAX_COMPLETION_TOKENS',16000 if operation=='structure' else 8000),'provider':pref,'metadata':{'operation':operation,'app':'OSA.Edu'}}
+        content = ([{'type': 'text', 'text': user}] + [{'type': 'image_url', 'image_url': {'url': f"data:{image['mimeType']};base64,{image['data']}"}} for image in images]) if images else user
+        result={'model':model,'messages':[{'role':'system','content':system},{'role':'user','content':content}],'temperature':0.05,'max_completion_tokens':max_completion_tokens or env_int('OPENROUTER_MAX_COMPLETION_TOKENS',16000 if operation=='structure' else 8000),'provider':pref,'metadata':{'operation':operation,'app':'OSA.Edu'}}
         if not compat_mode: result['response_format']={'type':'json_object'}
         return result
     timeout=max(5,env_int('LLM_REQUEST_TIMEOUT_MS',240000)/1000)
@@ -235,7 +238,7 @@ async def _openrouter(model:str,system:str,user:str,operation:str,compat:bool,us
         msg=str((payload.get('error') or {}).get('message') or payload.get('message') or '') if isinstance(payload,dict) else ''
         if response.status_code==404 and re.search(r'no endpoints found.*handle the requested parameters',msg,re.I) and not compat:
             usage['requests']+=1
-            usage['estimatedInputTokens'] += estimate_tokens(system + '\n' + user)
+            usage['estimatedInputTokens'] += estimate_tokens(system + '\n' + user) + len(images or []) * env_int('LLM_IMAGE_TOKEN_RESERVATION', 2048)
             response=await client.post(base+'/api/v1/chat/completions',headers=headers,json=body(True))
             try: payload=response.json()
             except Exception: payload={}
@@ -282,12 +285,13 @@ async def _host(model: str, system: str, user: str, operation: str) -> tuple[str
     }
 
 
-async def _gemini(model:str,system:str,user:str,operation:str) -> tuple[str,dict]:
+async def _gemini(model:str,system:str,user:str,operation:str,images:list[dict[str,str]]|None=None) -> tuple[str,dict]:
     key=(os.getenv('GOOGLE_API_KEY') or os.getenv('GEMINI_API_KEY') or '').strip()
     if not key: raise ModelHttpError('GOOGLE_API_KEY не задан.',401,provider_code='missing_api_key',provider_name='Google')
     base=os.getenv('GEMINI_API_BASE_URL','https://generativelanguage.googleapis.com').rstrip('/')
     url=f'{base}/v1beta/models/{model}:generateContent?key={key}'
     body={'systemInstruction':{'parts':[{'text':system}]},'contents':[{'role':'user','parts':[{'text':user}]}],'generationConfig':{'temperature':0.05,'responseMimeType':'application/json'}}
+    body['contents'][0]['parts'].extend({'inlineData': {'mimeType': image['mimeType'], 'data': image['data']}} for image in images or [])
     timeout=max(5,env_int('LLM_REQUEST_TIMEOUT_MS',240000)/1000)
     async with httpx.AsyncClient(timeout=timeout) as client:
         response=await client.post(url,json=body)
