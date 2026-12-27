@@ -197,3 +197,91 @@ export interface LanguageJob {
   result: LanguageResult | null;
   error: string | null;
 }
+
+export type VideoAnalysisJobStatus = "queued" | "running" | "cancelling" | "completed" | "failed" | "cancelled";
+export type VideoAnalysisTrack = "Research" | "Industry" | "Startup" | "Education";
+
+export interface VideoAnalysisRuntime {
+  ok: boolean;
+  ffmpeg: boolean;
+  tesseract: boolean;
+  device: string;
+  audioReady: boolean;
+  slidesReady: boolean;
+  ocrReady: boolean;
+  llmConfigured: boolean;
+  missingAudioDeps: string[];
+  missingSlideDeps: string[];
+  tracks: VideoAnalysisTrack[];
+  maxFileSizeMb: number;
+  allowedExtensions: string[];
+}
+
+export interface VideoAnalysisSummary {
+  criticality?: "critical" | "warning" | "ok" | null;
+  readinessScore?: number | null;
+  verdict?: string | null;
+  durationSec?: number | null;
+  speechWpm?: number | null;
+  pausesPerMin?: number | null;
+  pitchStdSt?: number | null;
+  qaWpm?: number | null;
+  uniqueSlides?: number | null;
+  avgRougeL?: number | null;
+  readingProfile?: string | null;
+  reportMode?: string | null;
+}
+
+export interface VideoAnalysisJob {
+  id: string;
+  originalName: string;
+  size: number;
+  track: VideoAnalysisTrack;
+  asrModel: string;
+  diarizer: "ecapa" | "pyannote";
+  analyzeSlides: boolean;
+  llmProvider: string;
+  createdAt: string;
+  updatedAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  status: VideoAnalysisJobStatus;
+  progress: number;
+  progressMessage: string;
+  resultAvailable?: boolean;
+  markdownAvailable?: boolean;
+  summary?: VideoAnalysisSummary | null;
+  warnings?: string[];
+  error?: string | null;
+}
+
+export interface VideoAnalysisReport {
+  defense_id: string;
+  track: string;
+  overall_criticality: "critical" | "warning" | "ok";
+  readiness_score_0_10: number;
+  overall_verdict: string;
+  tech_filter: Array<{ status: string; code: string; label: string; detail: string }>;
+  blockers_check: Array<{ code: string; label: string; status: string; evidence: string }>;
+  criteria_assessment: Array<{ criterion: string; score_0_3: number; criticality: string; evidence: string }>;
+  delivery_and_qa_summary: { reading_profile: string; speech_summary: string; qa_summary: string };
+  recommendations: Array<{ priority: number; criticality: string; area: string; issue: string; action: string; affects_grade: boolean }>;
+  soft_tips: Array<{ area: string; tip: string; affects_grade: boolean }>;
+  likely_committee_questions: Array<{ question: string; target_area: string; why_asked: string }>;
+  markdown?: string;
+  meta?: { mode?: string; provider?: string; model?: string; llm_error?: string | null };
+}
+
+export interface VideoAnalysisResult {
+  source_file: string;
+  language?: string;
+  total_duration_sec?: number;
+  qa_start_sec?: number;
+  track?: string;
+  warnings?: string[];
+  audio_quality?: Record<string, unknown>;
+  speech_metrics?: Record<string, unknown>;
+  qa_metrics?: Record<string, unknown>;
+  slide_metrics?: Record<string, unknown>;
+  report?: VideoAnalysisReport;
+}
