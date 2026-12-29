@@ -73,3 +73,39 @@ class PresentationPdfTests(unittest.TestCase):
         self.assertIn('0/100', text)
         self.assertIn('Requirement findings', text)
         self.assertIn('Recommendations', text)
+
+    def test_completion_range_conflict_and_revised_pass_are_rendered(self):
+        result = self.result()
+        result['completion'] = {'technicalComplete': True, 'technicalCoverage': 1, 'contentCoverage': 0.5}
+        result['score'].update(range={'lower': 60, 'upper': 80}, blockedReasons=['cross_criterion_conflict'])
+        result['conflicts'] = [{'id':'conflict-1','checkIds':['P9:deck','P15:deck'], 'slideNumbers':[2],
+                               'message':'Таблица противоречит утверждению об отсутствии сравнения.'}]
+        _, text = self.text(report_to_pdf('Test.pdf',result))
+        self.assertIn('Техническая полнота',text)
+        self.assertIn('Содержательная',text)
+        self.assertIn('Потенциальный диапазон',text)
+        self.assertIn('Не итоговая оценка',text)
+        self.assertIn('Конфликты результатов',text)
+        self.assertIn('P9:deck',text)
+        check = result['checks'][0]
+        check.update(status='pass',evidenceStatus='confirmed',explanation='Исправленный PASS.',
+                     initialAssessment={'status':'violation','explanation':'Первоначальное обвинение.'},
+                     verification={'verdict':'confirmed','reasons':['Коррекция проверена.']})
+        _, text = self.text(report_to_pdf('Test.pdf',result))
+        self.assertIn('Пересмотренные решения',text)
+        self.assertIn('Исправленный PASS.',text)
+
+    def test_advice_is_never_labelled_as_required_correction(self):
+        _,text=self.text(report_to_pdf('Advice.pdf',self.result()))
+        advice=text.split('Рекомендации\n',1)[1].split('Требует ручной проверки',1)[0]
+        self.assertNotIn('Нужно исправить',advice)
+        self.assertIn('Рекомендация — без влияния на балл',advice)
+
+    def test_conflict_blocks_a_stale_score_and_has_a_manual_overview(self):
+        result=self.result()
+        result.update(outcome='completed')
+        result['score'].update(value=95,complete=True)
+        result['checks'][0].update(status='violation',conflictIds=['conflict-1'])
+        _,text=self.text(report_to_pdf('Conflict.pdf',result))
+        self.assertNotIn('95/100',text)
+        self.assertIn('Конфликт — ручная проверка',text)

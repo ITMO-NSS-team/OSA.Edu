@@ -40,6 +40,10 @@ class ModelHttpError(RuntimeError):
         self.network_code = network_code
 
 
+class InvalidModelResponse(ValueError):
+    """The provider returned an unusable response envelope."""
+
+
 def estimate_tokens(value: str) -> int:
     chars=max(1,env_int('LLM_CHARS_PER_TOKEN',3))
     return max(1,(len(value)+chars-1)//chars)
@@ -186,7 +190,8 @@ async def ask_structured_json(*,provider:str,model:str,system_prompt:str,user_me
             if provider=='openrouter': raw,trace=await _openrouter(model,system_prompt,user_message,operation,False,usage,max_completion_tokens,**({'images': images} if images else {}))
             elif provider=='host': raw,trace=await _host(model,system_prompt,user_message,operation)
             else: raw,trace=await _gemini(model,system_prompt,user_message,operation,**({'images': images} if images else {}))
-            usage['traces'].append(trace)
+            if not usage['traces'] or usage['traces'][-1] is not trace:
+                usage['traces'].append(trace)
             try:
                 value = parse_json(raw)
             except BaseException as parse_exc:
@@ -204,7 +209,14 @@ async def ask_structured_json(*,provider:str,model:str,system_prompt:str,user_me
             raise
         except BaseException as exc:
             last_error=exc
-            retry=_retryable(exc) and attempt<max_attempts and not is_fatal_provider_error(exc)
+            if operation.startswith('presentation_'):
+                retryable = (
+                    isinstance(exc, (httpx.TransportError, TimeoutError))
+                    and not isinstance(exc, (httpx.UnsupportedProtocol, httpx.LocalProtocolError))
+                ) or (isinstance(exc, ModelHttpError) and is_retryable_provider_error(exc))
+            else:
+                retryable = is_retryable_provider_error(exc)
+            retry = retryable and attempt < max_attempts
             backoff=max(getattr(exc,'retry_after_ms',0),int(min(30_000,1800*(2**(attempt-1))+random.randint(0,699)))) if retry else 0
             usage['diagnostics'].append({'at':now_iso(),'operation':operation,'attempt':attempt,'httpStatus':getattr(exc,'status',None) or None,'providerCode':getattr(exc,'provider_code','') or None,'message':str(exc),'retryable':retry,'retryAfterMs':getattr(exc,'retry_after_ms',0),'backoffMs':backoff,'provider':provider,'model':model,'providerName':getattr(exc,'provider_name','') or None,'requestId':getattr(exc,'request_id','') or None,'quotaMetric':getattr(exc,'quota_metric','') or None,'quotaDescription':getattr(exc,'quota_description','') or None,'networkCode':getattr(exc,'network_code','') or None,'estimatedInputTokensPerAttempt':estimated,'adaptiveMaxAttempts':max_attempts})
             if not retry: break
@@ -216,6 +228,24 @@ async def ask_structured_json(*,provider:str,model:str,system_prompt:str,user_me
     raise last_error
 
 
+def _openrouter_trace(response, payload, model, operation, compat):
+    data = payload if isinstance(payload, dict) else {}
+    metadata = data.get('metadata')
+    upstream = metadata.get('provider_name') if isinstance(metadata, dict) else None
+    trace = {'at': now_iso(), 'operation': operation, 'provider': 'openrouter', 'model': model,
+             'providerName': str(data.get('provider') or upstream or '') or None,
+             'requestId': response.headers.get('x-request-id') or response.headers.get('cf-ray') or None,
+             'compatibilityMode': compat, 'httpStatus': response.status_code}
+    if operation.startswith('presentation_'):
+        billed = data.get('usage')
+        if isinstance(billed, dict):
+            details = billed.get('prompt_tokens_details')
+            trace.update(promptTokens=billed.get('prompt_tokens'), completionTokens=billed.get('completion_tokens'),
+                         costUsd=billed.get('cost'),
+                         cachedPromptTokens=details.get('cached_tokens') if isinstance(details, dict) else None)
+    return trace
+
+
 async def _openrouter(model:str,system:str,user:str,operation:str,compat:bool,usage:dict,max_completion_tokens:int|None=None,images:list[dict[str,str]]|None=None) -> tuple[str,dict]:
     key=os.getenv('OPENROUTER_API_KEY','').strip()
     if not key: raise ModelHttpError('OPENROUTER_API_KEY не задан.',401,provider_code='missing_api_key',provider_name='OpenRouter')
@@ -225,6 +255,8 @@ async def _openrouter(model:str,system:str,user:str,operation:str,compat:bool,us
     headers['X-OpenRouter-Title']=os.getenv('OPENROUTER_APP_TITLE','OSA.Edu').strip() or 'OSA.Edu'
     def body(compat_mode:bool):
         pref={'allow_fallbacks':True,'require_parameters':False if compat_mode else env_bool('OPENROUTER_REQUIRE_PARAMETERS',False),'data_collection':'deny' if os.getenv('OPENROUTER_DATA_COLLECTION','allow').strip().lower()=='deny' else 'allow'}
+        if operation.startswith('presentation_rc1_'):
+            pref.update(only=['openai'], allow_fallbacks=False)
         if env_bool('OPENROUTER_ZDR',False): pref['zdr']=True
         content = ([{'type': 'text', 'text': user}] + [{'type': 'image_url', 'image_url': {'url': f"data:{image['mimeType']};base64,{image['data']}"}} for image in images]) if images else user
         result={'model':model,'messages':[{'role':'system','content':system},{'role':'user','content':content}],'temperature':0.05,'max_completion_tokens':max_completion_tokens or env_int('OPENROUTER_MAX_COMPLETION_TOKENS',16000 if operation=='structure' else 8000),'provider':pref,'metadata':{'operation':operation,'app':'OSA.Edu'}}
@@ -237,12 +269,18 @@ async def _openrouter(model:str,system:str,user:str,operation:str,compat:bool,us
         except Exception: payload={}
         msg=str((payload.get('error') or {}).get('message') or payload.get('message') or '') if isinstance(payload,dict) else ''
         if response.status_code==404 and re.search(r'no endpoints found.*handle the requested parameters',msg,re.I) and not compat:
+            if operation.startswith('presentation_'):
+                usage.setdefault('traces', []).append(_openrouter_trace(response, payload, model, operation, compat))
             usage['requests']+=1
             usage['estimatedInputTokens'] += estimate_tokens(system + '\n' + user) + len(images or []) * env_int('LLM_IMAGE_TOKEN_RESERVATION', 2048)
             response=await client.post(base+'/api/v1/chat/completions',headers=headers,json=body(True))
             try: payload=response.json()
             except Exception: payload={}
             compat=True
+        trace = _openrouter_trace(response, payload, model, operation, compat)
+        if operation.startswith('presentation_'):
+            # Keep any reported usage even when the response cannot be consumed.
+            usage.setdefault('traces', []).append(trace)
         if response.status_code>=400:
             error=(payload.get('error') or {}) if isinstance(payload,dict) else {}
             message=str(error.get('message') or (payload.get('message') if isinstance(payload,dict) else '') or f'OpenRouter HTTP {response.status_code}')
@@ -257,12 +295,30 @@ async def _openrouter(model:str,system:str,user:str,operation:str,compat:bool,us
                 str(metadata.get('quota_metric') or ''), str(metadata.get('quota_description') or ''),
                 str(metadata.get('network_code') or ''),
             )
-        choice=((payload.get('choices') or [{}])[0]) if isinstance(payload,dict) else {}
+        choices = payload.get('choices') if isinstance(payload, dict) else None
+        if operation.startswith('presentation_') and isinstance(payload, dict) and isinstance(payload.get('error'), dict):
+            error = payload['error']
+            code = str(error.get('code') or '')
+            raise ModelHttpError(str(error.get('message') or 'OpenRouter API error'),
+                                 int(code) if code.isdecimal() else 0, provider_code=code, provider_name='OpenRouter')
+        if operation.startswith('presentation_') and (
+                not isinstance(choices, list) or not choices or not isinstance(choices[0], dict)):
+            raise InvalidModelResponse('OpenRouter вернул некорректный список ответов.')
+        choice=((choices or [{}])[0]) if isinstance(payload,dict) else {}
         if choice.get('error') or choice.get('finish_reason')=='error':
-            raw=choice.get('error') or {}; raise ModelHttpError(str(raw.get('message') or 'OpenRouter provider error'),int(raw.get('code') or 502),0,str(raw.get('type') or raw.get('code') or 'provider_error'),'OpenRouter',response.headers.get('x-request-id',''))
-        content=_content_text((choice.get('message') or {}).get('content'))
+            raw = choice.get('error') or {}
+            code = str(raw.get('code') or '')
+            raise ModelHttpError(str(raw.get('message') or 'OpenRouter provider error'),
+                                 int(code) if code.isdecimal() else 502, 0,
+                                 str(raw.get('type') or code or 'provider_error'), 'OpenRouter',
+                                 response.headers.get('x-request-id', ''))
+        message = choice.get('message') or {}
+        if operation.startswith('presentation_') and not isinstance(message, dict):
+            raise InvalidModelResponse('OpenRouter вернул некорректное сообщение.')
+        content=_content_text(message.get('content'))
+        if not content and operation.startswith('presentation_'):
+            raise InvalidModelResponse('OpenRouter вернул пустой ответ.')
         if not content: raise ModelHttpError('OpenRouter вернул пустой ответ.',502,provider_name='OpenRouter')
-        trace={'at':now_iso(),'operation':operation,'provider':'openrouter','model':model,'providerName':str(payload.get('provider') or (payload.get('metadata') or {}).get('provider_name') or '') or None,'requestId':response.headers.get('x-request-id') or response.headers.get('cf-ray') or None,'compatibilityMode':compat,'httpStatus':response.status_code}
         return content,trace
 
 
@@ -299,7 +355,27 @@ async def _gemini(model:str,system:str,user:str,operation:str,images:list[dict[s
         except Exception: payload={}
         if response.status_code>=400:
             error=payload.get('error') or {}; raise ModelHttpError(str(error.get('message') or f'Gemini HTTP {response.status_code}'),response.status_code,_retry_after_ms(response),str(error.get('status') or ''),'Google',response.headers.get('x-request-id',''))
-        parts=((((payload.get('candidates') or [{}])[0]).get('content') or {}).get('parts') or [])
+        if operation.startswith('presentation_'):
+            candidates = payload.get('candidates') if isinstance(payload, dict) else None
+            if isinstance(payload, dict) and isinstance(payload.get('error'), dict):
+                error = payload['error']
+                code = str(error.get('code') or '')
+                raise ModelHttpError(str(error.get('message') or 'Gemini API error'),
+                                     int(code) if code.isdecimal() else 0,
+                                     provider_code=str(error.get('status') or code), provider_name='Google')
+            if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+                raise InvalidModelResponse('Gemini вернул некорректный список ответов.')
+        content = (payload.get('candidates') or [{}])[0].get('content') or {}
+        if operation.startswith('presentation_') and not isinstance(content, dict):
+            raise InvalidModelResponse('Gemini вернул некорректное сообщение.')
+        parts=content.get('parts') or []
         text='\n'.join(str(x.get('text','')) for x in parts if isinstance(x,dict)).strip()
+        if not text and operation.startswith('presentation_'):
+            raise InvalidModelResponse('Gemini вернул пустой ответ.')
         if not text: raise ModelHttpError('Gemini вернул пустой ответ.',502,provider_name='Google')
-        return text,{'at':now_iso(),'operation':operation,'provider':'gemini','model':model,'providerName':'Google','requestId':response.headers.get('x-request-id') or None,'compatibilityMode':False,'httpStatus':response.status_code}
+        trace = {'at':now_iso(),'operation':operation,'provider':'gemini','model':model,'providerName':'Google','requestId':response.headers.get('x-request-id') or None,'compatibilityMode':False,'httpStatus':response.status_code}
+        if operation.startswith('presentation_'):
+            billed = payload.get('usageMetadata') or {}
+            trace.update(promptTokens=billed.get('promptTokenCount'), completionTokens=billed.get('candidatesTokenCount'),
+                         cachedPromptTokens=billed.get('cachedContentTokenCount'))
+        return text, trace

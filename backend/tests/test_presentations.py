@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -11,16 +13,17 @@ import httpx
 import pymupdf
 from fastapi import FastAPI
 
-from backend.app.llm.client import ModelHttpError, _gemini, _openrouter, ask_structured_json
+from backend.app.llm.client import InvalidModelResponse, ModelHttpError, _gemini, _openrouter, ask_structured_json
 from backend.app.presentations.config import Settings
 from backend.app.presentations.criteria import load_profile
-from backend.app.presentations.evidence import validate_evidence
+from backend.app.presentations.evidence import evidence_for_model, image_context, validate_evidence
 from backend.app.presentations.extraction import extract_snapshot, validate_pdf
 from backend.app.presentations.models import Evidence, Fact, NumericTable, PresentationResult
 from backend.app.presentations.numeric import audit_numeric_table
 from pydantic import ValidationError
-from backend.app.presentations.pipeline import PresentationPipeline
+from backend.app.presentations.pipeline import PIPELINE_REVISION, PresentationPipeline
 from backend.app.presentations.queue import PresentationQueue
+from backend.app.presentations.reporting import report_to_pdf
 from backend.app.presentations.router import get_queue, router
 from backend.app.presentations.scoring import calculate_score
 from backend.app.util import empty_usage
@@ -44,7 +47,9 @@ def source_evidence(slide):
     if slide['textBlocks']:
         block = slide['textBlocks'][0]
         return {'source': 'text', 'slideNumber': slide['number'], 'blockId': block['id'], 'quote': block['text']}
-    return {'source': 'image', 'slideNumber': slide['number'], 'bbox': [0, 0, slide['width'], slide['height']],
+    image = slide['image']
+    return {'source': 'image', 'slideNumber': slide['number'], 'coordinateSpace': 'raster_px',
+            'imageId': image['imageId'], 'bbox': [0, 0, image['widthPx'], image['heightPx']],
             'observation': 'A blue rectangle.'}
 
 
@@ -98,6 +103,47 @@ class FakeModel:
 
 
 class CriteriaAndExtractionTests(unittest.TestCase):
+    def test_explicit_coordinates_round_trip_for_landscape_portrait_and_rotated_pdf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / 'different-sizes.pdf'
+            with pymupdf.open() as pdf:
+                for width, height, rotation in [(960, 540, 0), (500, 741, 0), (960, 540, 90)]:
+                    page = pdf.new_page(width=width, height=height)
+                    page.set_rotation(rotation)
+                pdf.save(path)
+            snapshot = extract_snapshot(path, root / 'rendered', path.name, Settings(image_size=735))
+            for slide in snapshot['slides']:
+                with self.subTest(slide=slide['number']):
+                    image = image_context(slide)
+                    self.assertEqual(max(image['widthPx'], image['heightPx']), 735)
+                    raw = Evidence(source='image', slideNumber=slide['number'], coordinateSpace='raster_px',
+                                   imageId=image['imageId'], observation='Visible rectangle.',
+                                   bbox=[0, image['heightPx']/4, image['widthPx'], image['heightPx']*.75])
+                    accepted, errors = validate_evidence([raw], snapshot, {slide['number']}, from_model=True)
+                    self.assertEqual(errors, [])
+                    self.assertEqual(accepted[0]['bbox'], [0, slide['height']/4, slide['width'], slide['height']*.75])
+                    self.assertEqual(accepted[0]['coordinateSpace'], 'pdf_points')
+                    self.assertEqual(evidence_for_model(accepted, snapshot)[0], raw.model_dump(exclude_none=True))
+
+    def test_live_evidence_rejects_bad_units_geometry_and_slide_binding(self):
+        slide = {'number': 1, 'width': 960, 'height': 540, 'textBlocks': [],
+                 'image': {'sha256': 'a'*64, 'width': 1600, 'height': 900}}
+        snapshot = {'slides': [slide]}
+        raw = Evidence(source='image', slideNumber=1, coordinateSpace='raster_px',
+                       imageId=image_context(slide)['imageId'], bbox=[100, 100, 1500, 880], observation='Graph.')
+        for update in [{'coordinateSpace': None}, {'coordinateSpace': 'pdf_points'},
+                       {'coordinateSpace': 'normalized'}, {'imageId': None}, {'imageId': 's2-'+'a'*16},
+                       {'bbox': None}, {'bbox': [0, 0, 1601, 900]}, {'bbox': [0, 0, 10, 901]},
+                       {'bbox': [0, 70, 50, 20]}, {'observation': ''}]:
+            with self.subTest(update=update):
+                accepted, errors = validate_evidence([raw.model_copy(update=update)], snapshot, {1}, from_model=True)
+                self.assertEqual(accepted, [])
+                self.assertEqual(len(errors), 1)
+        self.assertEqual(validate_evidence([raw], snapshot, {2}, from_model=True)[0], [])
+        with self.assertRaises(ValidationError):
+            Evidence(**(raw.model_dump() | {'bbox': [0, 1, 2]}))
+
     def test_known_fact_kind_aliases_do_not_discard_a_whole_slide(self):
         evidence = [{'source':'text','slideNumber':1,'blockId':'s1-b1','quote':'Source'}]
         self.assertEqual(Fact(kind='problem', value='Problem statement', evidence=evidence).kind, 'task')
@@ -190,6 +236,65 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(path.exists())
         PresentationResult.model_validate(result)
         return result
+
+    async def test_image_only_pipeline_binds_png_and_exports_nullable_layout(self):
+        image_only = self.root / 'image-only.pdf'
+        make_pdf(image_only, count=1, image_only=True)
+        self.job['filePath'] = str(image_only)
+        fake = FakeModel()
+        result = await self.run_pipeline(fake)
+        self.assertEqual(result['score']['value'], 100)
+        self.assertEqual(result['factStore']['facts'][0]['evidence'][0]['bbox'], [0, 0, 960, 540])
+        self.assertIsNone(result['slides'][0]['layout']['minFontSizePt'])
+        self.assertIsNone(result['slides'][0]['layout']['medianFontSizePt'])
+        self.assertTrue(report_to_pdf('image-only.pdf', result).startswith(b'%PDF'))
+        packet = next(payload for operation, payload, _ in fake.calls if operation == 'slide_analysis')
+        self.assertEqual(packet['attachedImages'], [{'slideNumber': 1, **packet['slide']['image']}])
+        self.assertEqual(result['checks'][0]['evidence'][0]['imageId'], packet['slide']['image']['imageId'])
+
+    def test_attachment_bytes_must_match_the_snapshot(self):
+        pipe = PresentationPipeline(self.settings)
+        pipe.output = self.root / 'rendered'
+        pipe.snapshot = extract_snapshot(self.source, pipe.output, self.source.name, self.settings)
+        (pipe.output / pipe.snapshot['slides'][0]['image']['path']).write_bytes(b'replaced image')
+        with self.assertRaisesRegex(ValueError, 'does not match the snapshot'):
+            pipe.image_inputs([1])
+
+    async def test_selective_retains_required_review_and_records_real_usage(self):
+        from dataclasses import replace
+
+        class UsageModel(FakeModel):
+            async def __call__(self, **kwargs):
+                response = await super().__call__(**kwargs)
+                if kwargs['operation'] == 'presentation_evidence_validation':
+                    response['usage'].update(requests=1, estimatedInputTokens=8, requestDurationMs=10,
+                                             traces=[{'promptTokens': 12, 'completionTokens': 5, 'costUsd': .001}])
+                return response
+
+        original = await self.run_pipeline(UsageModel(violation='P13'))
+        self.settings = replace(self.settings, reviewer_mode='selective')
+        selective = await self.run_pipeline(UsageModel(violation='P13'))
+        for result in (original, selective):
+            self.assertEqual(result['score']['value'], 100)
+            self.assertEqual(result['issueGroups'][0]['slideNumbers'], [1, 2])
+            required = next(c for c in result['checks'] if c['ruleId'] == 'P8')['reviewAudit']
+            self.assertTrue(required['called'])
+            self.assertEqual(required['usage']['evidence_validation']['completionTokens'], 5)
+            self.assertEqual(required['usage']['evidence_validation']['costUsd'], .001)
+        checks = [c for c in selective['checks'] if c['ruleId'] == 'P13']
+        self.assertTrue(all(c['reviewAudit']['reason'] == 'recommendation' for c in checks))
+        self.assertTrue(all(not c['reviewAudit']['called'] and not c['reviewDecisions'] for c in checks))
+        self.assertTrue(all(c['status'] == 'violation' and c['evidenceStatus'] == 'source_linked' for c in checks))
+
+    async def test_selective_does_not_send_invalid_evidence_for_semantic_override(self):
+        from dataclasses import replace
+        self.settings = replace(self.settings, reviewer_mode='selective')
+        result = await self.run_pipeline(FakeModel(forged=True))
+        for check in result['checks']:
+            audit = check['reviewAudit']
+            self.assertEqual((audit['initialStatus'], audit['statusBeforeReview'], audit['finalStatus']),
+                             ('pass', 'uncertain', 'uncertain'))
+            self.assertFalse(audit['called'])
 
     async def test_full_native_pipeline_has_all_criteria_and_reusable_sources(self):
         fake = FakeModel()
@@ -382,7 +487,9 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
     async def upload(self):
-        return await self.client.post('/api/presentations/jobs', files={'file': ('slides.pdf', self.pdf.read_bytes(), 'application/pdf')})
+        # FakeModel implements the criterion-based flow. RC3 uses ClaimModel.
+        return await self.client.post('/api/presentations/jobs', data={'candidate': 'false'},
+            files={'file': ('slides.pdf', self.pdf.read_bytes(), 'application/pdf')})
 
     async def wait_terminal(self, identifier):
         for _ in range(200):
@@ -415,6 +522,55 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 422)
         self.assertFalse(any(path.is_dir() for path in self.queue.settings.root.glob('*')))
 
+    async def test_model_selection_and_two_independent_uploads(self):
+        class MeteredModel(FakeModel):
+            async def __call__(self, **kwargs):
+                result = await super().__call__(**kwargs)
+                seen_models.append(kwargs['model'])
+                result['usage'].update(requests=1, requestDurationMs=7,
+                    traces=[{'promptTokens': 40, 'completionTokens': 10, 'cachedPromptTokens': 6, 'costUsd': .001}])
+                return result
+
+        seen_models = []
+        self.fake = MeteredModel()
+        self.queue.settings = replace(self.queue.settings, model='configured/model')
+        runtime = (await self.client.get('/api/presentations/status')).json()
+        self.assertEqual(runtime['reviewerMode'], 'full')
+        self.assertIn('openai/gpt-6-luna', {item['id'] for item in runtime['models']})
+        file = {'file': ('slides.pdf', self.pdf.read_bytes(), 'application/pdf')}
+        rejected = await self.client.post('/api/presentations/jobs', files=file, data={'model': 'unknown/model'})
+        self.assertEqual(rejected.status_code, 422)
+        previous_calls = 0
+        job_ids, hashes = set(), set()
+        for _ in range(2):
+            response = await self.client.post('/api/presentations/jobs', files=file,
+                data={'model': 'openai/gpt-6-luna', 'profile': 'project-presentation', 'language': 'en'})
+            self.assertEqual(response.status_code, 201)
+            job = await self.wait_terminal(response.json()['id'])
+            self.assertEqual((job['status'], job['model'], job['reviewerMode'], job['language']),
+                             ('completed', 'openai/gpt-6-luna', 'full', 'en'))
+            result = (await self.client.get(f"/api/presentations/jobs/{job['id']}/report.json")).json()
+            usage, run = result['usage'], result['run']
+            job_ids.add(run['jobId'])
+            hashes.add(result['snapshot']['source']['sha256'])
+            calls = len(self.fake.calls) - previous_calls
+            previous_calls = len(self.fake.calls)
+            self.assertGreater(calls, 0)
+            self.assertEqual(len(result['criteria']['rules']), 16)
+            self.assertEqual((run['jobId'], run['attempt'], run['pipelineRevision']),
+                             (job['id'], 1, PIPELINE_REVISION))
+            self.assertIn('slide_analysis', run['promptHashes'])
+            self.assertEqual((usage['calls'], usage['requests'], usage['costMeasurements']), (calls, calls, calls))
+            self.assertEqual((usage['promptTokens'], usage['completionTokens'], usage['cachedPromptTokens']),
+                             (calls * 40, calls * 10, calls * 6))
+            self.assertAlmostEqual(usage['costUsd'], calls * .001)
+            sidecar = self.queue.settings.root / job['id'] / 'attempts/1/run.json'
+            self.assertEqual(json.loads(sidecar.read_bytes())['usage'], usage)
+        self.assertEqual(len(job_ids), 2)
+        self.assertEqual(len(hashes), 1)
+        self.assertEqual(set(seen_models), {'openai/gpt-6-luna'})
+        self.assertEqual(sum(stage == 'slide_analysis' for stage, *_ in self.fake.calls), 4)
+
     async def test_pdf_download_uses_saved_result_without_model_calls(self):
         created = (await self.upload()).json()
         job = await self.wait_terminal(created['id'])
@@ -433,9 +589,27 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('100/100', text)
         self.assertIn('P16', text)
 
+    async def test_revision_plan_is_opt_in_and_does_not_change_archive(self):
+        created = (await self.upload()).json()
+        job = await self.wait_terminal(created['id'])
+        url = f'/api/presentations/jobs/{job["id"]}'
+        calls = len(self.fake.calls)
+        archive = (await self.client.get(url + '/report.json')).content
+        self.assertNotIn('revisionPlan', (await self.client.get(url + '/result')).json())
+        with patch.object(Settings, 'readiness', return_value=(False, 'Unavailable')):
+            result = (await self.client.get(url + '/result?with_plan=true')).json()
+            response = await self.client.get(url + '/report.pdf?view=plan')
+        self.assertIn('cards', result['revisionPlan'])
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('presentation-plan.pdf', response.headers['content-disposition'])
+        with pymupdf.open(stream=response.content, filetype='pdf') as pdf:
+            self.assertIn('План правок', pdf[0].get_text())
+        self.assertEqual((await self.client.get(url + '/report.json')).content, archive)
+        self.assertEqual(len(self.fake.calls), calls)
+
     async def test_partial_pdf_and_unicode_filename(self):
         self.fake.fail_stage = 'slide_analysis'
-        response = await self.client.post('/api/presentations/jobs',
+        response = await self.client.post('/api/presentations/jobs', data={'candidate': 'false'},
             files={'file': ('Агаркова.pdf', self.pdf.read_bytes(), 'application/pdf')})
         job = await self.wait_terminal(response.json()['id'])
         self.assertEqual(job['status'], 'partial')
@@ -493,6 +667,29 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MultimodalTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_openrouter_measured_billing_survives_malformed_reply_and_is_counted_once(self):
+        billed = {'prompt_tokens': 40, 'completion_tokens': 10, 'cost': 0,
+                  'prompt_tokens_details': {'cached_tokens': 6}}
+        valid = {'usage': billed, 'choices': [{'message': {'content': '{"ok":true}'}}]}
+        malformed = {'usage': billed, 'choices': [{'message': {'content': ''}}]}
+        with patch('backend.app.llm.client.httpx.AsyncClient') as factory, \
+                patch('backend.app.llm.client.reserve_model_capacity',
+                      AsyncMock(return_value=SimpleNamespace(wait_ms=0, release=lambda: None))), \
+                patch.dict('os.environ', {'OPENROUTER_API_KEY': 'dummy'}):
+            factory.return_value.__aenter__.return_value.post.side_effect = [
+                httpx.Response(200, json=valid), httpx.Response(200, json=malformed)]
+            args = dict(provider='openrouter', model='example', system_prompt='test',
+                        user_message='{}', operation='presentation_summary')
+            successful = (await ask_structured_json(**args))['usage']
+            with self.assertRaises(InvalidModelResponse) as error:
+                await ask_structured_json(**args)
+            for usage in (successful, error.exception.llm_usage):
+                self.assertEqual(usage['requests'], 1)
+                self.assertEqual(len(usage['traces']), 1)
+                trace = usage['traces'][0]
+                self.assertEqual((trace['promptTokens'], trace['completionTokens'],
+                                  trace['cachedPromptTokens'], trace['costUsd']), (40, 10, 6, 0))
+
     async def test_openrouter_receives_image_and_native_text(self):
         response = httpx.Response(200, json={'choices': [{'message': {'content': '{"ok":true}'}}]})
         client = AsyncMock()
@@ -599,6 +796,50 @@ class SourceCacheTests(unittest.IsolatedAsyncioTestCase):
                 await cache(operation='presentation_criteria_check', user_message='same criteria')
                 self.assertEqual(ask.await_count, 2)
                 self.assertEqual(cache.hits, 0)
+
+
+class HardeningPipelineIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = PipelineTests.asyncSetUp
+    asyncTearDown = PipelineTests.asyncTearDown
+    run_pipeline = PipelineTests.run_pipeline
+
+    async def test_advice_review_error_does_not_invalidate_resolved_requirement_score(self):
+        class AdviceFailure(FakeModel):
+            async def __call__(self, **kwargs):
+                payload=json.loads(kwargs['user_message'])
+                if payload['operation']=='evidence_validation' and payload['candidate']['ruleId']=='P13':
+                    raise ValueError('Simulated nonfatal advice review failure')
+                return await super().__call__(**kwargs)
+        result=await self.run_pipeline(AdviceFailure(violation='P13'))
+        self.assertEqual(result['score']['value'],100)
+        self.assertEqual(result['outcome'],'completed')
+        self.assertFalse(result['completion']['technicalComplete'])
+        self.assertTrue(result['diagnostics'])
+        self.assertFalse(result['completion']['contentDeterminate'])
+
+    async def test_semantic_uncertainty_has_conditional_bounds_without_technical_failure(self):
+        class SemanticUnknown(FakeModel):
+            async def __call__(self, **kwargs):
+                response=await super().__call__(**kwargs)
+                if json.loads(kwargs['user_message'])['operation']=='criteria_check':
+                    for row in response['value']['results']:
+                        if row['ruleId']=='P8':row['status']='uncertain'
+                return response
+        result=await self.run_pipeline(SemanticUnknown())
+        self.assertIsNone(result['score']['value'])
+        self.assertEqual(result['score']['range']['lower'],93)
+        self.assertEqual(result['score']['range']['upper'],100)
+        self.assertTrue(result['completion']['technicalComplete'])
+        self.assertFalse(result['completion']['contentDeterminate'])
+        self.assertEqual(result['score']['blockedReasons'],['uncertain_requirements'])
+
+    async def test_summary_failure_remains_explicit_without_erasing_conditional_score(self):
+        result=await self.run_pipeline(FakeModel(malformed_stage='summary'))
+        self.assertIsNone(result['score']['value'])
+        self.assertIn('summary_unavailable',result['score']['blockedReasons'])
+        self.assertEqual(result['score']['range']['lower'],100)
+        self.assertEqual(result['score']['range']['upper'],100)
+        self.assertIn('summary',result['completion']['incompleteStages'])
 
 
 if __name__ == '__main__':

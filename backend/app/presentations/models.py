@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 
 class Model(BaseModel):
@@ -28,9 +29,17 @@ class Evidence(Model):
     source: Literal['text', 'image']
     blockId: str | None = None
     quote: str = ''
-    # PDF points, top-left origin, in the displayed (rotation-normalized) slide.
-    bbox: list[float] | None = Field(default=None, min_length=4, max_length=4)
+    bbox: list[float] | None = Field(
+        default=None, min_length=4, max_length=4,
+        description='[x0,y0,x1,y1] from top left. For model image evidence use raster_px and the given imageId.',
+    )
+    coordinateSpace: str | None = Field(
+        default=None, description='raster_px in model image evidence; pdf_points in validated stored evidence.',
+    )
+    imageId: str | None = Field(default=None, description='Exact imageId given for this slide in the input.')
     observation: str = ''
+    blockIds: SkipJsonSchema[list[str] | None] = None
+    recovery: SkipJsonSchema[Literal['normalized_text', 'adjacent_text_blocks'] | None] = None
 
 
 class Fact(Model):
@@ -131,6 +140,7 @@ class VisualObservation(Model):
 
 class VisualReviewBatch(Model):
     observations: list[VisualObservation] = Field(min_length=1, max_length=6)
+    _received: dict[int, int] | None = PrivateAttr(default=None)
 
 
 class Summary(Model):
@@ -156,6 +166,7 @@ class SlideImage(Model):
     mimeType: Literal['image/png']
     width: int = Field(gt=0)
     height: int = Field(gt=0)
+    sha256: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
 
 
 class SlideSnapshot(Model):
@@ -195,6 +206,29 @@ class CheckCoverage(Model):
     slideNumbers: list[int]
 
 
+class VisualSlideOutcome(Model):
+    slideNumber: int
+    imageId: str | None = None
+    received: int
+    outcome: Literal['supports', 'contradicts', 'neutral', 'unclear', 'missing', 'invalid']
+    reason: str | None = None
+
+
+class VisualBatchAudit(Model):
+    id: str
+    retryOf: str | None = None
+    slides: list[VisualSlideOutcome]
+    unexpectedSlideNumbers: list[int] = Field(default_factory=list)
+
+
+class VisualAnalysisAudit(Model):
+    sourceSha256: str
+    version: str
+    complete: bool
+    reused: list[VisualSlideOutcome] = Field(default_factory=list)
+    batches: list[VisualBatchAudit] = Field(default_factory=list)
+
+
 class VerificationResult(Model):
     verdict: Literal['confirmed', 'rejected', 'uncertain']
     reasons: list[str]
@@ -202,6 +236,49 @@ class VerificationResult(Model):
     imageCoverageComplete: bool = True
     imageNotes: list[VisualObservation] = Field(default_factory=list)
     numericAudits: list[NumericAudit] = Field(default_factory=list)
+    sourceObservationsReused: bool = False
+    visualAnalysis: VisualAnalysisAudit | None = None
+
+
+class ReviewDecision(Model):
+    assessment: Candidate
+    verification: VerificationResult
+    correction: Candidate | None = None
+    action: str
+    validationErrors: list[str] = Field(default_factory=list)
+    finalStatus: Literal['pass', 'violation', 'uncertain', 'not_applicable', 'not_checked']
+    modelVerdict: Literal['confirmed', 'rejected', 'uncertain'] | None = None
+
+
+class ReviewStageUsage(Model):
+    calls: int
+    requests: int
+    estimatedInputTokens: int
+    requestDurationMs: int
+    promptTokens: int | None = None
+    completionTokens: int | None = None
+    tokenMeasurements: int = 0
+    costUsd: float | None = None
+    costMeasurements: int = 0
+    cachedPromptTokens: int | None = None
+    cacheMeasurements: int = 0
+
+
+class ReviewAudit(Model):
+    mode: Literal['full', 'selective']
+    reason: str
+    initialStatus: Literal['pass', 'violation', 'uncertain', 'not_applicable', 'not_checked']
+    statusBeforeReview: Literal['pass', 'violation', 'uncertain', 'not_applicable', 'not_checked']
+    finalStatus: Literal['pass', 'violation', 'uncertain', 'not_applicable', 'not_checked']
+    called: bool
+    usage: dict[str, ReviewStageUsage]
+
+
+class AdditionalFinding(Model):
+    id: str
+    explanation: str
+    evidence: list[Evidence]
+    status: Literal['violation', 'recommendation', 'uncertain'] | None = None
 
 
 class CheckResult(Model):
@@ -223,13 +300,22 @@ class CheckResult(Model):
     verification: VerificationResult | None = None
     initialAssessment: Candidate | None = None
     reviewHistory: list[VerificationResult] = Field(default_factory=list)
+    reviewDecisions: list[ReviewDecision] = Field(default_factory=list)
+    technicalStatus: Literal['complete', 'incomplete'] | None = None
+    technicalReasons: list[str] = Field(default_factory=list)
+    uncertaintyReasons: list[Literal['technical_error', 'invalid_evidence', 'insufficient_evidence',
+                                     'semantic_disagreement', 'model_uncertainty']] = Field(default_factory=list)
+    conflictIds: list[str] = Field(default_factory=list)
+    reviewAudit: ReviewAudit | None = None
+    additionalFindings: list[AdditionalFinding] | None = None
+    primaryFindingId: str | None = None
 
 
 class LayoutMetrics(Model):
     characters: int
     textBlocks: int
-    minFontSizePt: float | None
-    medianFontSizePt: float | None
+    minFontSizePt: float | None = None
+    medianFontSizePt: float | None = None
 
 
 class SlideResult(Model):
@@ -264,6 +350,33 @@ class IssueGroup(Model):
     slideNumbers: list[int]
 
 
+class ScoreRange(Model):
+    lower: int = Field(ge=0, le=100)
+    upper: int = Field(ge=0, le=100)
+    assumption: Literal['resolved_checks_unchanged'] = 'resolved_checks_unchanged'
+
+
+class Completion(Model):
+    technicalComplete: bool
+    technicalCoverage: float = Field(ge=0, le=1)
+    contentDeterminate: bool
+    contentCoverage: float = Field(ge=0, le=1)
+    technicalCheckIds: list[str]
+    uncertainCheckIds: list[str]
+    conflictCheckIds: list[str]
+    incompleteStages: list[str]
+
+
+class ConsistencyConflict(Model):
+    id: str
+    code: Literal['absence_vs_source'] = 'absence_vs_source'
+    status: Literal['needs_review'] = 'needs_review'
+    checkIds: list[str]
+    slideNumbers: list[int]
+    factIds: list[str]
+    message: str
+
+
 class Score(Model):
     value: int | None = Field(ge=0, le=100)
     scale: Literal[100]
@@ -273,6 +386,8 @@ class Score(Model):
     counts: dict[str, int]
     plannedChecks: int
     policy: str
+    range: ScoreRange | None = None
+    blockedReasons: list[str] = Field(default_factory=list)
 
 
 class Diagnostic(Model):
@@ -283,6 +398,11 @@ class Diagnostic(Model):
     message: str | None = None
     fields: list[str] = Field(default_factory=list)
     slideNumbers: list[int] = Field(default_factory=list)
+    category: Literal['provider_api', 'transport', 'timeout', 'invalid_response', 'parse_error',
+                      'schema_validation', 'internal_error', 'missing_data'] | None = None
+    checkId: str | None = None
+    ruleIds: list[str] = Field(default_factory=list)
+    recovered: bool | None = None
 
 
 class Engine(Model):
@@ -290,7 +410,19 @@ class Engine(Model):
     version: str
 
 
+class PresentationRun(Model):
+    jobId: str | None = None
+    attempt: int | None = None
+    wallTimeMs: int = Field(ge=0)
+    pipelineRevision: str
+    promptHashes: dict[str, str]
+    imageSize: int
+    concurrency: int
+    timeoutSeconds: int
+
+
 class PresentationResult(Model):
+    revisionPlan: dict | None = None
     schemaVersion: Literal[1] = 1
     engine: Engine
     createdAt: str
@@ -311,3 +443,7 @@ class PresentationResult(Model):
     summaryStatus: Literal['generated', 'fallback']
     diagnostics: list[Diagnostic]
     usage: dict[str, int | float]
+    completion: Completion | None = None
+    conflicts: list[ConsistencyConflict] = Field(default_factory=list)
+    reviewerMode: Literal['full', 'selective'] | None = None
+    run: PresentationRun | None = None

@@ -31,7 +31,7 @@ class SourceCache:
         self.root, self.hits = root, 0
 
     async def __call__(self, **kwargs):
-        stage = kwargs['operation']
+        stage = kwargs['operation'].replace('presentation_rc1_', 'presentation_', 1)
         cached = stage in {'presentation_slide_analysis', 'presentation_structure'}
         schema = SlideAnalysis if stage == 'presentation_slide_analysis' else Structure
         digest = hashlib.sha256(json.dumps(kwargs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -53,7 +53,7 @@ class SourceCache:
 
 
 async def run(args):
-    settings = Settings.from_env()
+    settings = Settings.from_env().for_review(candidate=False if args.legacy else None)
     ok, error = settings.readiness()
     if not ok:
         raise ValueError(error)
@@ -67,7 +67,8 @@ async def run(args):
     profile = load_profile()
     cache = SourceCache(args.cache.resolve())
     manifest = {'schemaVersion': 1, 'createdAt': now_iso(), 'provider': settings.provider,
-        'model': settings.model, 'criteria': profile, 'sourceCache': str(cache.root), 'runs': []}
+        'model': settings.model, 'candidate': settings.candidate, 'reviewerMode': settings.reviewer_mode,
+        'criteria': profile, 'sourceCache': str(cache.root), 'runs': []}
     code = output / 'code'
     code.mkdir(parents=True, exist_ok=True)
     for source in sorted((ROOT / 'backend/app/presentations').glob('*.py')):
@@ -121,6 +122,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('paths', nargs='+', type=Path)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--legacy', action='store_true', help='Use the previous review mode instead of RC3')
     parser.add_argument('--cache', type=Path, default=ROOT / 'data/presentation_evaluations/source-cache')
     parser.add_argument('--jobs', type=int, choices=[1,2], default=1, help='Documents in parallel; model calls share the OSA limiter')
     args = parser.parse_args()

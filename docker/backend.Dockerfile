@@ -7,7 +7,7 @@ ENV PORT=8787
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends fonts-dejavu-core fonts-dejavu-extra hunspell-ru \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core fonts-dejavu-extra hunspell-ru tesseract-ocr tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

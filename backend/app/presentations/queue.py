@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 
 from ..util import now_iso
 from .config import Settings
@@ -58,7 +59,12 @@ class PresentationQueue:
         async def progress(value, message):
             await asyncio.to_thread(self.store.update, job['id'], {'progress': min(99, value), 'progressMessage': message})
         try:
-            pipeline = self.pipeline_factory(self.settings)
+            # Jobs saved before RC3 have no candidate flag and keep the original mode.
+            settings = replace(self.settings, provider=job['provider'],
+                               reviewer_mode=job.get('reviewerMode') or self.settings.reviewer_mode)
+            settings = settings.for_review(language=job['language'], model=job['model'],
+                                           candidate=job.get('candidate', False))
+            pipeline = self.pipeline_factory(settings)
             result, path = await asyncio.wait_for(pipeline.run(job, output, progress), timeout=self.settings.timeout)
             diagnostic = next((item['message'] for item in result.get('diagnostics', []) if item.get('message')), None)
             await asyncio.to_thread(self.store.update, job['id'], {'status': result['outcome'],

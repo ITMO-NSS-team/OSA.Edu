@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { useLanguage } from "../i18n";
 import type { PresentationCheck, PresentationEvidence, PresentationJob, PresentationResult, PresentationRuntime } from "./types";
+import { RevisionPlan } from "./RevisionPlan";
 import "./presentations.css";
+import { checkExplanation, scoreReason, scoreView } from "./reportState";
 
 export function PresentationsPage() {
   const { language } = useLanguage();
@@ -15,7 +17,8 @@ export function PresentationsPage() {
   const [result, setResult] = useState<PresentationResult | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [profile, setProfile] = useState("");
-  const [outputLanguage, setOutputLanguage] = useState<"ru" | "en">(language);
+  const [model, setModel] = useState("");
+  const useRC3 = model === runtime?.candidateModel;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
@@ -29,6 +32,7 @@ export function PresentationsPage() {
       if (signal?.aborted) return;
       setRuntime(data);
       setProfile(old => old || data.profiles[0]?.id || "");
+      setModel(old => data.models.some(item => item.id === old) ? old : data.model);
       setError("");
     } catch (e) { if (!signal?.aborted) setError((e as Error).message); }
   }
@@ -74,7 +78,7 @@ export function PresentationsPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!file || mutation.current || !runtime?.ok) return;
+    if (!file || !model || mutation.current || !runtime?.ok) return;
     setError("");
     if (!file.name.toLowerCase().endsWith(".pdf") || !file.size || file.size > runtime.maxFileSizeMb * 1024 * 1024) {
       setError(t(`Нужен непустой PDF размером до ${runtime.maxFileSizeMb} МБ.`, `Use a non-empty PDF up to ${runtime.maxFileSizeMb} MB.`));
@@ -83,7 +87,9 @@ export function PresentationsPage() {
     mutation.current = true; setBusy(true);
     try {
       const body = new FormData();
-      body.append("file", file); body.append("profile", profile); body.append("language", outputLanguage);
+      body.append("file", file); body.append("profile", profile); body.append("language", "ru");
+      body.append("model", model);
+      if (useRC3) body.append("candidate", "true");
       const created = await api.createPresentationJob(body);
       setOffset(0);
       setJobs(old => [created, ...old.filter(job => job.id !== created.id)].slice(0, 50));
@@ -111,7 +117,7 @@ export function PresentationsPage() {
   return <section className="page pr-page">
     <div className="page-title"><div><h1>{t("Проверка презентаций", "Presentation check")}</h1>
       <p>{t("Структура, содержание и визуальная подача — с подтверждением замечаний по слайдам.", "Structure, content, and visual presentation, with findings checked against the slides.")}</p>
-    </div><button type="button" className="button secondary" onClick={() => void connection()}>{t("Проверить подключение", "Check connection")}</button></div>
+    </div></div>
     {error && <p role="alert" className="pr-error">{error}</p>}
     {!runtime && !error && <p role="status">{t("Загружаем критерии проверки…", "Loading review criteria…")}</p>}
     {runtime && !runtime.ok && <div role="status" className="panel pr-notice"><strong>{t("Проверка пока недоступна", "Review is unavailable")}</strong><p>{runtime.error}</p></div>}
@@ -122,17 +128,21 @@ export function PresentationsPage() {
       <div className="form-grid"><label><span>{t("Профиль проверки", "Review profile")}</span>
         <select value={profile} disabled={busy} onChange={event => setProfile(event.target.value)}>
           {runtime?.profiles.map(item => <option value={item.id} key={item.id}>{language === "en" && item.id === "project-presentation" ? "Project presentation" : item.label}</option>)}
-        </select></label><label><span>{t("Язык результатов", "Result language")}</span>
-        <select value={outputLanguage} disabled={busy} onChange={event => setOutputLanguage(event.target.value as "ru" | "en")}>
-          <option value="ru">Русский</option><option value="en">English</option></select></label></div>
+        </select></label>
+        <label><span>{t("Модель", "Model")}</span>
+          <select value={model} disabled={busy || !runtime?.ok} onChange={event => setModel(event.target.value)}>
+            {runtime?.models.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+          </select>
+        </label></div>
+      {runtime && useRC3 && !runtime.candidateOcr && <p role="status" className="pr-notice">{t("Tesseract недоступен. Читаемость растровых вставок будет проверена частично.", "Tesseract unavailable. Raster checks will be limited.")}</p>}
       {activeProfile && <details className="pr-criteria"><summary>{t("Критерии проверки", "Review criteria")} · {activeProfile.rules.length}</summary>
         <p className="hint">{t("Замечания по перегруженности текста — рекомендации и не влияют на итоговый балл.", "Text density findings are recommendations and do not affect the overall score.")}</p>
         {activeProfile.rules.map(rule => <details key={rule.id}><summary><strong>{rule.id}</strong> · {rule.requirement}</summary>
           <p><strong>{t("Корректно", "Correct")}: </strong>{rule.correct}</p><p><strong>{t("Некорректно", "Incorrect")}: </strong>{rule.incorrect}</p></details>)}
       </details>}
-      {runtime && <p className="hint">PDF ≤ {runtime.maxFileSizeMb} {t("МБ", "MB")} · ≤ {runtime.maxPages} {t("слайдов", "slides")} · {runtime.model}<br />
+      {runtime && <p className="hint">PDF ≤ {runtime.maxFileSizeMb} {t("МБ", "MB")} · ≤ {runtime.maxPages} {t("слайдов", "slides")} · Reviewer {useRC3 ? "full" : runtime.legacyReviewerMode ?? runtime.reviewerMode}<br />
         {t("Слайды отправляются настроенному провайдеру модели. Проверка может быть платной.", "Slides are sent to the configured model provider. Review may incur charges.")}</p>}
-      <button className="button primary" type="submit" disabled={busy || !file || !runtime?.ok || !profile}>{busy ? t("Отправляем…", "Submitting…") : t("Проверить презентацию", "Check presentation")}</button>
+      <button className="button primary" type="submit" disabled={busy || !file || !runtime?.ok || !profile || !model}>{busy ? t("Отправляем…", "Submitting…") : t("Проверить презентацию", "Check presentation")}</button>
     </form>
     <div className="pr-workspace"><aside className="panel pr-history"><h2>{t("История проверок", "Review history")}</h2>
       {pollError && <p role="alert" className="pr-error">{pollError}</p>}
@@ -143,13 +153,14 @@ export function PresentationsPage() {
       <div className="actions"><button className="button secondary" disabled={!offset} onClick={() => setOffset(old => Math.max(0, old - 50))}>{t("Назад", "Previous")}</button>
         <button className="button secondary" disabled={jobs.length < 50} onClick={() => setOffset(old => old + 50)}>{t("Далее", "Next")}</button></div>
     </aside><div className="pr-detail">{selected ? <>
-      <section className="panel"><div className="row between"><h2>{selected.originalName}</h2><span className={`pr-status ${selected.status}`}>{labels[selected.status]}</span></div>
-        <p>{t("Попытка", "Attempt")} {selected.attempts} · {selected.model}</p>
+      <section className="panel"><div className="row between"><h2>{selected.candidate && result?.revisionPlan?.version && result.revisionPlan.version + " · "}{selected.originalName}</h2><span className={`pr-status ${selected.status}`}>{labels[selected.status]}</span></div>
+        <p>{t("Попытка", "Attempt")} {selected.attempts} · {selected.model}{selected.reviewerMode && ` · Reviewer ${selected.reviewerMode}`}</p>
         {["queued", "running"].includes(selected.status) && <><progress max={100} value={selected.progress} aria-label={t("Ход проверки", "Review progress")} /><p role="status">{selected.progressMessage}</p></>}
         {selected.error && <p className="pr-error">{selected.error}</p>}
         <div className="actions">
           {["failed", "partial"].includes(selected.status) && <button className="button secondary" disabled={busy} onClick={() => void retry(selected)}>{t("Повторить проверку", "Retry review")}</button>}
-          {selected.resultAvailable && <a className="button secondary" href={api.presentationDownloadUrl(selected.id, "report.pdf")}>{t("Скачать PDF", "Download PDF")}</a>}
+          {selected.resultAvailable && result?.revisionPlan && <a className="button primary" href={api.presentationDownloadUrl(selected.id, "report.pdf?view=plan")}>{t("План правок · PDF", "Revision plan · PDF")}</a>}
+          {selected.resultAvailable && <a className="button secondary" href={api.presentationDownloadUrl(selected.id, "report.pdf")}>{t("Полный отчёт · PDF", "Full report · PDF")}</a>}
           {selected.resultAvailable && <a className="button secondary" href={api.presentationDownloadUrl(selected.id, "report.json")}>{t("Скачать JSON", "Download JSON")}</a>}
           {selected.snapshotAvailable && <a className="button secondary" href={api.presentationDownloadUrl(selected.id, "snapshot")} target="_blank" rel="noreferrer">{t("Извлечённые данные", "Extracted data")}</a>}
         </div></section>
@@ -172,21 +183,40 @@ function PresentationReport({ job, value }: { job: PresentationJob; value: Prese
     pass: t("Выполнено", "Passed"), violation: t("Замечание", "Finding"), uncertain: t("Неопределённо", "Uncertain"),
     not_applicable: t("Не применяется", "Not applicable"), not_checked: t("Не проверено", "Not checked"),
   };
+  const published = value.revisionPlan?.version === "RC3" ? value.revisionPlan : undefined;
   const checks = value.checks.filter(check => filter === "all" || check.status === filter);
   const bbox = highlight?.bbox;
+  const score = scoreView(value);
+  const unresolvedDiagnostics = value.diagnostics.filter(item => !item.recovered);
   function showEvidence(evidence: PresentationEvidence) {
     setSlideNumber(evidence.slideNumber); setHighlight(evidence);
     sourcePanel.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   return <div className="pr-report">
+    {value.revisionPlan && <RevisionPlan plan={value.revisionPlan} showEvidence={showEvidence} />}
     <section className="panel"><h2>{t("Результаты проверки", "Review results")}</h2>
-      <p className="pr-score">{value.score.value === null ? "—" : value.score.value}<span> / 100</span></p>
+      <p className="pr-score">{score.value === null ? "—" : score.value}<span> / 100</span></p>
       <p>{t("Покрытие проверок", "Review coverage")}: {Math.round(value.score.coverage * 100)}%</p>
       {value.score.requirementCoverage !== undefined && <p className="hint">{t("Покрытие требований, влияющих на балл", "Coverage of requirements included in the score")}: {Math.round(value.score.requirementCoverage * 100)}%</p>}
       {value.outcome !== "completed" && <p className="pr-notice">{t("Проверка неполная. Итоговый балл не выставлен; неопределённые результаты требуют внимания.", "The review is incomplete. The overall score is withheld; uncertain results need attention.")}</p>}
+      {value.completion && <div>
+        <p>{t("Техническая полнота проверок", "Technical check completeness")}: {Math.round(value.completion.technicalCoverage * 100)}%
+          {!value.completion.technicalComplete && ` · ${t("Есть незавершённые проверки или этапы", "Some checks or stages are incomplete")}`}</p>
+        <p>{t("Содержательная определённость", "Content determinacy")}: {Math.round(value.completion.contentCoverage * 100)}%</p>
+      </div>}
+      {score.value === null && <>
+        {score.reasons.map(code => <p className="pr-notice" key={code}>{scoreReason(code, language === "en")}</p>)}
+        {score.range && <p>{t("Потенциальный диапазон", "Potential range")}: {score.range.lower}–{score.range.upper} / 100.
+          {" "}{t("Не итоговая оценка. При условии, что уже определённые решения не изменятся.", "Not a final score. Assumes already resolved decisions remain unchanged.")}</p>}
+      </>}
+      {!!value.conflicts?.length && <div className="pr-notice"><h3>{t("Конфликты результатов — проверить вручную", "Result conflicts — manual review")}</h3>
+        {value.conflicts.map(conflict => <p key={conflict.id}>{language === "ru" ? conflict.message : "A claim of missing comparison may conflict with source-linked results from another check. Manual review is needed."}
+          {" "}{conflict.checkIds.join(", ")} · {t("слайды", "slides")} {conflict.slideNumbers.join(", ")}</p>)}
+      </div>}
       <p className="pr-prewrap">{value.summary}</p>
-      {value.diagnostics.length > 0 && <p className="hint">{t("Не все этапы завершились успешно. Подробности сохранены в JSON.", "Some stages did not finish successfully. Details are saved in the JSON report.")}</p>}
-      {[...new Set(value.diagnostics.map(item => item.message).filter(Boolean))].map(message => <p className="pr-error" key={message}>{message}</p>)}
+      {unresolvedDiagnostics.length > 0 && <p className="hint">{t("Не все этапы завершились успешно. Подробности сохранены в JSON.", "Some stages did not finish successfully. Details are saved in the JSON report.")}</p>}
+      {value.diagnostics.length > 0 && !unresolvedDiagnostics.length && <p className="hint">{t("Пропущенные наблюдения восстановлены. История сохранена в JSON.", "Missing observations were recovered. The history is saved in the JSON report.")}</p>}
+      {[...new Set(unresolvedDiagnostics.map(item => item.message).filter(Boolean))].map(message => <p className="pr-error" key={message}>{message}</p>)}
       <details><summary>{t("Структура презентации", "Presentation structure")}</summary><ol>{value.structure.map((section, index) => <li key={index}>{section.title} · {section.slideNumbers.join(", ")}</li>)}</ol></details>
     </section>
     <section ref={sourcePanel} className="panel pr-source"><h3>{t("Исходные слайды", "Source slides")}</h3>
@@ -203,9 +233,17 @@ function PresentationReport({ job, value }: { job: PresentationJob; value: Prese
         {Object.entries(labels).map(([status, label]) => <option key={status} value={status}>{label} · {value.score.counts[status] || 0}</option>)}</select></div>
       {!checks.length && <p className="hint">{t("Нет результатов с таким статусом.", "No results with this status.")}</p>}
       {checks.map(check => <details className="pr-check" key={check.id}><summary><span><strong>{check.ruleId}</strong> · {check.scope === "deck" ? t("Вся презентация", "Whole presentation") : `${t("Слайд", "Slide")} ${check.slideNumbers[0]}`}</span>
-        <span className={`pr-status ${check.status}`}>{check.kind === "recommendation" && check.status === "violation" ? t("Рекомендация", "Recommendation") : labels[check.status]}</span></summary>
-        <p><strong>{value.criteria.rules.find(rule => rule.id === check.ruleId)?.requirement}</strong></p><p className="pr-prewrap">{check.explanation}</p>
-        {check.initialAssessment && <details className="hint"><summary>{t("Вывод пересмотрен после проверки доказательств", "Decision revised after evidence review")}</summary><p>{check.initialAssessment.explanation}</p></details>}
+        <span className={`pr-status ${check.status}`}>{check.conflictIds?.length ? t("Конфликт — проверить", "Conflict — review") : check.kind === "recommendation" && check.status === "violation" ? t("Рекомендация", "Recommendation") : labels[check.status]}</span></summary>
+        <p><strong>{value.criteria.rules.find(rule => rule.id === check.ruleId)?.requirement}</strong></p>
+        {published && !["pass","not_applicable"].includes(check.status)
+          ? <p className="hint">{t("Формулировки и связанные слайды приведены в плане правок.", "See the revision plan for edits and linked slides.")}</p>
+          : <p className="pr-prewrap">{checkExplanation(check, language === "en")}</p>}
+        {check.technicalStatus === "incomplete" && <p className="pr-notice">{t("Проверка технически неполна: проверьте источники и ошибки ниже.", "This check is technically incomplete: review the sources and errors below.")}</p>}
+        {!!check.conflictIds?.length && <p className="pr-notice">{t("Решение конфликтует с другими результатами и требует ручного рассмотрения.", "This decision conflicts with other results and needs manual review.")}</p>}
+        {(check.initialAssessment || (check.evidenceStatus === "rejected" && !check.reviewDecisions?.length)) && <details className="hint"><summary>{t("История проверки решения", "Decision review history")}</summary><p>{check.initialAssessment?.explanation || check.explanation}</p>
+          {check.reviewDecisions?.map((revision, index) => <p key={index}>{revision.assessment.status} → {revision.finalStatus}
+            {revision.correction && <> · {t("Коррекция", "Correction")}: {revision.correction.status} · {revision.correction.explanation}</>}</p>)}
+        </details>}
         {check.evidence.map((evidence, index) => <blockquote key={index}><p className="pr-prewrap">{evidence.quote || evidence.observation}</p><button className="button secondary" onClick={() => showEvidence(evidence)}>{t("Показать слайд", "Show slide")} {evidence.slideNumber}</button></blockquote>)}
         {check.verification && <div className="hint"><strong>{t("Проверка доказательств", "Evidence review")}: </strong>{check.evidenceStatus === "confirmed" ? t("Подтверждено", "Confirmed") : check.evidenceStatus === "rejected" ? t("Замечание отклонено", "Finding rejected") : t("Недостаточно данных", "Insufficient evidence")}<p>{check.verification.reasons.join(" ")}</p></div>}
         {check.validationErrors.map((message, index) => <p className="hint" key={index}>{message}</p>)}

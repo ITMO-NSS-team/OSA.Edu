@@ -76,7 +76,7 @@ class JobStore:
                 return None
             job = self._get(connection, row[0])
             job.update(status='running', startedAt=now_iso(), updatedAt=now_iso(),
-                       progress=5, progressMessage='Запускаем SlideGuard.', error=None)
+                       progress=5, progressMessage='Готовим проверку презентации.', error=None)
             self._save(connection, job)
             return job
 

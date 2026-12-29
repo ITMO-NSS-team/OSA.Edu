@@ -66,10 +66,12 @@ def extract_snapshot(source: Path, output: Path, name: str, settings: Settings):
             scale = settings.image_size / max(page.rect.width, page.rect.height)
             pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False, colorspace=pymupdf.csRGB)
             target = images / f'{number}.png'
-            pixmap.save(target)
+            png = pixmap.tobytes('png')
+            target.write_bytes(png)
             slides.append({'number': number, 'width': page.rect.width, 'height': page.rect.height,
                 'text': text, 'textBlocks': blocks, 'image': {'path': f'slides/{number}.png',
-                    'mimeType': 'image/png', 'width': pixmap.width, 'height': pixmap.height},
+                    'mimeType': 'image/png', 'width': pixmap.width, 'height': pixmap.height,
+                    'sha256': hashlib.sha256(png).hexdigest()},
                 'textExtraction': 'native' if text else 'image_only'})
     return {'schemaVersion': 1, 'source': {'name': name, 'sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
             'size': source.stat().st_size, 'format': 'pdf'}, 'slides': slides}
