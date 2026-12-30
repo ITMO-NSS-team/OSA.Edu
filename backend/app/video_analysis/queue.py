@@ -7,7 +7,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ..config import VIDEO_ANALYSIS_RUNS_DIR
+from ..config import (
+    VIDEO_ANALYSIS_RUNS_DIR,
+    VIDEO_AUTO_SEGMENT_THRESHOLD_SEC,
+    VIDEO_SEGMENT_CHUNK_SEC,
+)
 from ..util import now_iso
 from .pipeline import run_video_analysis
 from .store import get_job, list_jobs, update_job
@@ -72,12 +76,30 @@ async def _drain() -> None:
 
 
 def _build_summary(result: dict[str, Any]) -> dict[str, Any]:
+    if result.get("mode") == "multi_defense":
+        report = result.get("report") or {}
+        seg = result.get("segmentation") or {}
+        defenses = result.get("defenses") or []
+        return {
+            "isMultiDefense": True,
+            "criticality": report.get("overall_criticality"),
+            "readinessScore": report.get("readiness_score_0_10"),
+            "verdict": report.get("overall_verdict"),
+            "durationSec": result.get("total_duration_sec"),
+            "segmentationMode": seg.get("mode"),
+            "defensesCount": seg.get("defenses_detected", len(defenses)),
+            "defensesSucceeded": seg.get("defenses_succeeded", 0),
+            "defensesFailed": seg.get("defenses_failed", 0),
+            "reportMode": (report.get("meta") or {}).get("mode"),
+        }
+
     report = result.get("report") or {}
     speech = result.get("speech_metrics") or {}
     qa = result.get("qa_metrics") or {}
     slides = result.get("slide_metrics") or {}
     delivery = report.get("delivery_and_qa_summary") or {}
     return {
+        "isMultiDefense": False,
         "criticality": report.get("overall_criticality"),
         "readinessScore": report.get("readiness_score_0_10"),
         "verdict": report.get("overall_verdict"),
@@ -146,6 +168,14 @@ async def _run_one(job_id: str) -> None:
         except Exception:
             pass
 
+    def cancel_check() -> bool:
+        return job_id in _cancelled
+
+    run_dir = VIDEO_ANALYSIS_RUNS_DIR / job_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    chunk_min = current.get("chunkDurationMin")
+    chunk_sec = float(chunk_min) * 60.0 if chunk_min else float(VIDEO_SEGMENT_CHUNK_SEC)
+
     try:
         result = await asyncio.to_thread(
             run_video_analysis,
@@ -155,34 +185,46 @@ async def _run_one(job_id: str) -> None:
             diarizer=current.get("diarizer", "ecapa"),
             analyze_slides=bool(current.get("analyzeSlides", True)),
             llm_provider=current.get("llmProvider", "auto"),
+            segmentation_mode=str(current.get("segmentationMode") or "auto"),
+            chunk_duration_sec=chunk_sec,
+            auto_segment_threshold_sec=float(VIDEO_AUTO_SEGMENT_THRESHOLD_SEC),
+            keep_clips=bool(current.get("keepClips", True)),
+            output_dir=run_dir,
             progress_cb=progress_cb,
+            cancel_check=cancel_check,
         )
         if job_id in _cancelled:
             raise _JobCancelled()
 
-        run_dir = VIDEO_ANALYSIS_RUNS_DIR / job_id
-        run_dir.mkdir(parents=True, exist_ok=True)
         result_path = run_dir / "result.json"
         markdown_path = run_dir / "report.md"
 
         result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         markdown_path.write_text((result.get("report") or {}).get("markdown", ""), encoding="utf-8")
 
+        summary = _build_summary(result)
+        done_msg = (
+            f"Session analysis completed ({summary.get('defensesSucceeded', 0)}/"
+            f"{summary.get('defensesCount', 0)} defenses)."
+            if summary.get("isMultiDefense")
+            else "Analysis completed. Report is ready for download."
+        )
+
         await update_job(
             job_id,
             {
                 "status": "completed",
                 "progress": 100,
-                "progressMessage": "Analysis completed. Report is ready for download.",
+                "progressMessage": done_msg,
                 "finishedAt": now_iso(),
                 "resultPath": str(result_path.resolve()),
                 "markdownPath": str(markdown_path.resolve()),
-                "summary": _build_summary(result),
+                "summary": summary,
                 "warnings": result.get("warnings") or [],
             },
             expected_statuses={"running"},
         )
-    except _JobCancelled:
+    except (_JobCancelled, InterruptedError):
         await update_job(
             job_id,
             {

@@ -200,24 +200,32 @@ export interface LanguageJob {
 
 export type VideoAnalysisJobStatus = "queued" | "running" | "cancelling" | "completed" | "failed" | "cancelled";
 export type VideoAnalysisTrack = "Research" | "Industry" | "Startup" | "Education";
+export type VideoSegmentationMode = "auto" | "multi" | "single";
 
 export interface VideoAnalysisRuntime {
   ok: boolean;
   ffmpeg: boolean;
+  ffprobe?: boolean;
   tesseract: boolean;
   device: string;
   audioReady: boolean;
+  fasterWhisperReady?: boolean;
+  tinyasrReady?: boolean;
   slidesReady: boolean;
   ocrReady: boolean;
   llmConfigured: boolean;
   missingAudioDeps: string[];
   missingSlideDeps: string[];
   tracks: VideoAnalysisTrack[];
+  segmentationModes?: VideoSegmentationMode[];
   maxFileSizeMb: number;
+  autoSegmentThresholdSec?: number;
+  defaultChunkDurationMin?: number;
   allowedExtensions: string[];
 }
 
 export interface VideoAnalysisSummary {
+  isMultiDefense?: boolean;
   criticality?: "critical" | "warning" | "ok" | null;
   readinessScore?: number | null;
   verdict?: string | null;
@@ -230,6 +238,10 @@ export interface VideoAnalysisSummary {
   avgRougeL?: number | null;
   readingProfile?: string | null;
   reportMode?: string | null;
+  segmentationMode?: string | null;
+  defensesCount?: number | null;
+  defensesSucceeded?: number | null;
+  defensesFailed?: number | null;
 }
 
 export interface VideoAnalysisJob {
@@ -241,6 +253,9 @@ export interface VideoAnalysisJob {
   diarizer: "ecapa" | "pyannote";
   analyzeSlides: boolean;
   llmProvider: string;
+  segmentationMode?: VideoSegmentationMode;
+  chunkDurationMin?: number;
+  keepClips?: boolean;
   createdAt: string;
   updatedAt: string;
   startedAt?: string | null;
@@ -259,21 +274,59 @@ export interface VideoAnalysisReport {
   defense_id: string;
   track: string;
   overall_criticality: "critical" | "warning" | "ok";
-  readiness_score_0_10: number;
+  readiness_score_0_10: number | null;
   overall_verdict: string;
-  tech_filter: Array<{ status: string; code: string; label: string; detail: string }>;
-  blockers_check: Array<{ code: string; label: string; status: string; evidence: string }>;
-  criteria_assessment: Array<{ criterion: string; score_0_3: number; criticality: string; evidence: string }>;
-  delivery_and_qa_summary: { reading_profile: string; speech_summary: string; qa_summary: string };
-  recommendations: Array<{ priority: number; criticality: string; area: string; issue: string; action: string; affects_grade: boolean }>;
-  soft_tips: Array<{ area: string; tip: string; affects_grade: boolean }>;
-  likely_committee_questions: Array<{ question: string; target_area: string; why_asked: string }>;
+  tech_filter?: Array<{ status: string; code: string; label: string; detail: string }>;
+  blockers_check?: Array<{ code: string; label: string; status: string; evidence: string }>;
+  criteria_assessment?: Array<{ criterion: string; score_0_3: number; criticality: string; evidence: string }>;
+  delivery_and_qa_summary?: { reading_profile: string; speech_summary: string; qa_summary: string };
+  recommendations?: Array<{ priority: number; criticality: string; area: string; issue: string; action: string; affects_grade: boolean }>;
+  soft_tips?: Array<{ area: string; tip: string; affects_grade: boolean }>;
+  likely_committee_questions?: Array<{ question: string; target_area: string; why_asked: string }>;
   markdown?: string;
   meta?: { mode?: string; provider?: string; model?: string; llm_error?: string | null };
 }
 
+export interface VideoDefenseItem {
+  index: number;
+  defense_id: string;
+  speaker_name?: string | null;
+  topic?: string | null;
+  language?: string | null;
+  start_sec: number;
+  end_sec: number;
+  duration_sec: number;
+  start_hms: string;
+  end_hms: string;
+  qa_start_sec?: number | null;
+  evidence?: string;
+  confidence?: number | null;
+  clip_filename?: string | null;
+  status: "completed" | "failed";
+  summary?: VideoAnalysisSummary | null;
+  result?: VideoAnalysisResult | null;
+  error?: string | null;
+}
+
+export interface VideoSessionSegmentationMeta {
+  mode?: string;
+  provider?: string;
+  model?: string;
+  chunk_duration_sec?: number;
+  chunks_processed?: number;
+  windows_processed?: number;
+  transcript_segments_count?: number;
+  defenses_detected?: number;
+  defenses_succeeded?: number;
+  defenses_failed?: number;
+  llm_error?: string | null;
+}
+
 export interface VideoAnalysisResult {
+  mode?: "single" | "multi_defense";
   source_file: string;
+  defense_id?: string;
+  speaker_name?: string | null;
   language?: string;
   total_duration_sec?: number;
   qa_start_sec?: number;
@@ -283,5 +336,7 @@ export interface VideoAnalysisResult {
   speech_metrics?: Record<string, unknown>;
   qa_metrics?: Record<string, unknown>;
   slide_metrics?: Record<string, unknown>;
+  segmentation?: VideoSessionSegmentationMeta;
+  defenses?: VideoDefenseItem[];
   report?: VideoAnalysisReport;
 }

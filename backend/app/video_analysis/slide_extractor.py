@@ -120,31 +120,47 @@ def find_slides_from_frames(
     import cv2
     from skimage.metrics import structural_similarity as ssim
 
-    crops = []
-    is_black = []
+    # Stream frames one by one so RAM stays O(unique_slides) instead of O(total_frames)
+    valid_paths: List[str] = []
+    raw_segments: List[Tuple[int, int, bool]] = []
+    seg_start = 0
+    prev_img: Any = None
+    prev_black = False
+    black_count = 0
+
     for fp in frame_paths:
         gray = cv2.imread(fp, cv2.IMREAD_GRAYSCALE)
         if gray is None:
             continue
         small = crop_slide_area(gray)
-        crops.append((fp, small))
-        is_black.append(is_black_screen(small))
+        curr_black = is_black_screen(small)
+        idx = len(valid_paths)
+        valid_paths.append(fp)
+        if curr_black:
+            black_count += 1
 
-    if not crops:
+        if idx == 0:
+            prev_img = small
+            prev_black = curr_black
+            continue
+
+        if curr_black != prev_black:
+            raw_segments.append((seg_start, idx, prev_black))
+            seg_start = idx
+        elif not curr_black:
+            score = ssim(prev_img, small, data_range=255)
+            if score < change_thr:
+                raw_segments.append((seg_start, idx, False))
+                seg_start = idx
+
+        prev_img = small
+        prev_black = curr_black
+
+    if not valid_paths:
         return [], [], 0.0
 
-    raw_segments = []
-    seg_start = 0
-    for i in range(1, len(crops)):
-        if is_black[i] != is_black[i - 1]:
-            raw_segments.append((seg_start, i, is_black[i - 1]))
-            seg_start = i
-        elif not is_black[i]:
-            score = ssim(crops[i - 1][1], crops[i][1], data_range=255)
-            if score < change_thr:
-                raw_segments.append((seg_start, i, False))
-                seg_start = i
-    raw_segments.append((seg_start, len(crops), is_black[-1]))
+    raw_segments.append((seg_start, len(valid_paths), prev_black))
+    prev_img = None
 
     # Merge short transitions (< 3s) into previous segment
     clean_segments = []
@@ -171,7 +187,11 @@ def find_slides_from_frames(
             continue
 
         mid = (s0 + s1) // 2
-        mid_fp, mid_img = crops[mid]
+        mid_fp = valid_paths[mid]
+        mid_gray = cv2.imread(mid_fp, cv2.IMREAD_GRAYSCALE)
+        if mid_gray is None:
+            continue
+        mid_img = crop_slide_area(mid_gray)
 
         found_num = None
         found_fp = None
@@ -205,7 +225,7 @@ def find_slides_from_frames(
                 "keyframe_path": found_fp,
             })
 
-    black_sec = float(sum(1 for b in is_black if b))
+    black_sec = float(black_count)
     return timeline, unique_slides, black_sec
 
 

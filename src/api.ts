@@ -180,4 +180,12 @@ export const api = {
     `${API}/api/video-analysis/jobs/${id}/report.json`,
   videoAnalysisReportMdUrl: (id: string) =>
     `${API}/api/video-analysis/jobs/${id}/report.md`,
+  videoAnalysisReportsZipUrl: (id: string) =>
+    `${API}/api/video-analysis/jobs/${id}/reports.zip`,
+  videoAnalysisDefenseMdUrl: (id: string, index: number) =>
+    `${API}/api/video-analysis/jobs/${id}/defenses/${index}/report.md`,
+  videoAnalysisDefenseJsonUrl: (id: string, index: number) =>
+    `${API}/api/video-analysis/jobs/${id}/defenses/${index}/report.json`,
+  videoAnalysisDefenseClipUrl: (id: string, index: number) =>
+    `${API}/api/video-analysis/jobs/${id}/defenses/${index}/clip`,
 };

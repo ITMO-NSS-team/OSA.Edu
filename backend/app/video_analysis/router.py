@@ -2,22 +2,33 @@
 
 from __future__ import annotations
 
+import io
 import json
+import mimetypes
 import re
 import shutil
 import uuid
+import zipfile
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from ..config import VIDEO_ANALYSIS_RUNS_DIR, VIDEO_ANALYSIS_UPLOADS_DIR, VIDEO_MAX_FILE_SIZE_MB
+from ..config import (
+    VIDEO_ANALYSIS_RUNS_DIR,
+    VIDEO_ANALYSIS_UPLOADS_DIR,
+    VIDEO_AUTO_SEGMENT_THRESHOLD_SEC,
+    VIDEO_MAX_FILE_SIZE_MB,
+    VIDEO_SEGMENT_CHUNK_SEC,
+)
 from ..util import now_iso
 from .pipeline import (
     ALLOWED_DIARIZERS,
     ALLOWED_EXTENSIONS,
     ALLOWED_PROVIDERS,
+    ALLOWED_SEGMENTATION_MODES,
     ALLOWED_TRACKS,
     check_environment,
 )
@@ -36,12 +47,30 @@ def _sanitize_name(filename: str) -> str:
     return clean[:180] or "defense.mp4"
 
 
+def _load_job_result(current: dict[str, Any]) -> dict[str, Any] | None:
+    result_path = Path(current.get("resultPath") or "")
+    if not result_path.is_file():
+        return None
+    return json.loads(result_path.read_text(encoding="utf-8"))
+
+
+def _find_defense_item(result: dict[str, Any], defense_index: int) -> dict[str, Any] | None:
+    if result.get("mode") != "multi_defense":
+        return None
+    for item in result.get("defenses") or []:
+        if int(item.get("index", -1)) == defense_index:
+            return item
+    return None
+
+
 @router.get("/status")
 async def status():
     env = check_environment()
     return {
         **env,
         "maxFileSizeMb": VIDEO_MAX_FILE_SIZE_MB,
+        "autoSegmentThresholdSec": VIDEO_AUTO_SEGMENT_THRESHOLD_SEC,
+        "defaultChunkDurationMin": max(1, round(VIDEO_SEGMENT_CHUNK_SEC / 60)),
         "allowedExtensions": sorted(ALLOWED_EXTENSIONS),
     }
 
@@ -68,6 +97,9 @@ async def create_video_job(
     diarizer: str = Form("ecapa"),
     analyzeSlides: bool = Form(True),
     llmProvider: str = Form("auto"),
+    segmentationMode: str = Form("auto"),
+    chunkDurationMin: int = Form(10),
+    keepClips: bool = Form(True),
 ):
     original_name = _sanitize_name(file.filename or "defense.mp4")
     suffix = Path(original_name).suffix.lower()
@@ -85,6 +117,14 @@ async def create_video_job(
     if llmProvider not in ALLOWED_PROVIDERS:
         await file.close()
         return _error(400, f"Unknown report provider: {llmProvider}")
+    seg_mode = (segmentationMode or "auto").strip().lower()
+    if seg_mode not in ALLOWED_SEGMENTATION_MODES:
+        await file.close()
+        return _error(
+            400,
+            f"Unknown segmentation mode. Choose one of: {', '.join(ALLOWED_SEGMENTATION_MODES)}",
+        )
+    safe_chunk_min = max(2, min(30, int(chunkDurationMin or 10)))
 
     job_id = str(uuid.uuid4())
     VIDEO_ANALYSIS_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
@@ -117,6 +157,9 @@ async def create_video_job(
             "diarizer": diarizer,
             "analyzeSlides": bool(analyzeSlides),
             "llmProvider": llmProvider,
+            "segmentationMode": seg_mode,
+            "chunkDurationMin": safe_chunk_min,
+            "keepClips": bool(keepClips),
             "createdAt": now,
             "updatedAt": now,
             "startedAt": None,
@@ -199,10 +242,10 @@ async def get_result(job_id: str):
     current = await get_job(job_id, internal=True)
     if not current:
         return _error(404, "Video analysis job not found.")
-    result_path = Path(current.get("resultPath") or "")
-    if not result_path.is_file():
+    result = _load_job_result(current)
+    if result is None:
         return _error(404, "Result is not ready yet.")
-    return JSONResponse(json.loads(result_path.read_text(encoding="utf-8")))
+    return JSONResponse(result)
 
 
 @router.get("/jobs/{job_id}/report.json")
@@ -235,5 +278,112 @@ async def download_report_markdown(job_id: str):
     return FileResponse(
         md_path,
         media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+    )
+
+
+@router.get("/jobs/{job_id}/reports.zip")
+async def download_session_reports_zip(job_id: str):
+    """Packages session summary and all individual speaker reports (.md + .json) as a ZIP."""
+    current = await get_job(job_id, internal=True)
+    if not current:
+        return _error(404, "Video analysis job not found.")
+    result = _load_job_result(current)
+    if result is None:
+        return _error(404, "Session result is not ready yet.")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        session_md = (result.get("report") or {}).get("markdown", "")
+        if session_md:
+            zf.writestr("00_session_summary.md", session_md.encode("utf-8"))
+        zf.writestr("00_session_result.json", json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8"))
+
+        for item in result.get("defenses") or []:
+            did = str(item.get("defense_id") or f"defense_{item.get('index', 0):02d}")
+            sub_res = item.get("result")
+            if not isinstance(sub_res, dict):
+                continue
+            sub_md = (sub_res.get("report") or {}).get("markdown", "")
+            if sub_md:
+                zf.writestr(f"reports/{did}-report.md", sub_md.encode("utf-8"))
+            zf.writestr(
+                f"reports/{did}-analysis.json",
+                json.dumps(sub_res, ensure_ascii=False, indent=2).encode("utf-8"),
+            )
+
+    stem = Path(current["originalName"]).stem
+    filename = quote(f"{stem}-all-reports.zip")
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+    )
+
+
+@router.get("/jobs/{job_id}/defenses/{defense_index}/report.md")
+async def download_defense_markdown(job_id: str, defense_index: int):
+    current = await get_job(job_id, internal=True)
+    if not current:
+        return _error(404, "Video analysis job not found.")
+    result = _load_job_result(current)
+    if result is None:
+        return _error(404, "Result is not ready yet.")
+    item = _find_defense_item(result, defense_index)
+    if not item or not isinstance(item.get("result"), dict):
+        return _error(404, "Defense report not found.")
+    md = (item["result"].get("report") or {}).get("markdown", "")
+    did = str(item.get("defense_id") or f"defense_{defense_index:02d}")
+    filename = quote(f"{did}-report.md")
+    return Response(
+        content=md.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+    )
+
+
+@router.get("/jobs/{job_id}/defenses/{defense_index}/report.json")
+async def download_defense_json(job_id: str, defense_index: int):
+    current = await get_job(job_id, internal=True)
+    if not current:
+        return _error(404, "Video analysis job not found.")
+    result = _load_job_result(current)
+    if result is None:
+        return _error(404, "Result is not ready yet.")
+    item = _find_defense_item(result, defense_index)
+    if not item or not isinstance(item.get("result"), dict):
+        return _error(404, "Defense result not found.")
+    did = str(item.get("defense_id") or f"defense_{defense_index:02d}")
+    filename = quote(f"{did}-analysis.json")
+    return Response(
+        content=json.dumps(item["result"], ensure_ascii=False, indent=2).encode("utf-8"),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+    )
+
+
+@router.get("/jobs/{job_id}/defenses/{defense_index}/clip")
+async def download_defense_clip(job_id: str, defense_index: int):
+    current = await get_job(job_id, internal=True)
+    if not current:
+        return _error(404, "Video analysis job not found.")
+    result = _load_job_result(current)
+    if result is None:
+        return _error(404, "Result is not ready yet.")
+    item = _find_defense_item(result, defense_index)
+    clip_name = item.get("clip_filename") if item else None
+    if not clip_name:
+        return _error(404, "Cut clip is not available for this defense.")
+
+    clips_root = (VIDEO_ANALYSIS_RUNS_DIR / job_id / "clips").resolve()
+    clip_path = (clips_root / Path(str(clip_name)).name).resolve()
+    if clips_root not in clip_path.parents or not clip_path.is_file():
+        return _error(404, "Cut clip file not found on disk.")
+
+    media_type, _ = mimetypes.guess_type(str(clip_path))
+    filename = quote(clip_path.name)
+    return FileResponse(
+        clip_path,
+        media_type=media_type or "application/octet-stream",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
     )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import inspect
 import os
 import re
@@ -338,7 +339,8 @@ def evaluate_criteria_signals(
             "code": "audio_clipping",
             "message": f"Audio clipping detected ({audio_quality['clipping_rate_pct']}%)",
         })
-    if audio_quality.get("asr_avg_logprob", 0.0) < thr["asr_logprob_bad"]:
+    asr_lp = audio_quality.get("asr_avg_logprob")
+    if asr_lp is not None and asr_lp < thr["asr_logprob_bad"]:
         tech_filter.append({
             "code": "low_asr_confidence",
             "message": "Low speech intelligibility; transcript may contain errors",
@@ -533,9 +535,170 @@ def extract_wav(
         cmd += ["-ss", str(start_time)]
     if end_time:
         cmd += ["-to", str(end_time)]
-    cmd += ["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", out_wav, "-loglevel", "error"]
+    cmd += ["-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", out_wav, "-loglevel", "error"]
     subprocess.run(cmd, check=True)
     return out_wav
+
+
+def is_tinyasr_model(asr_model: Optional[str]) -> bool:
+    name = (asr_model or "").strip().lower()
+    return name == "tinyasr" or name.startswith(("tinyasr:", "tinyasr/"))
+
+
+def parse_tinyasr_pack(asr_model: Optional[str]) -> str:
+    name = (asr_model or "").strip()
+    low = name.lower()
+    if low.startswith("tinyasr:"):
+        pack = name.split(":", 1)[1].strip()
+        return pack or "en-ru-uk"
+    if low.startswith("tinyasr/"):
+        pack = name.split("/", 1)[1].strip()
+        return pack or "en-ru-uk"
+    return "en-ru-uk"
+
+
+def _detect_language_from_text(text: str, hint: Optional[str] = None) -> str:
+    if hint:
+        return hint
+    cyr = len(re.findall(r"[а-яё]", text.lower()))
+    lat = len(re.findall(r"[a-z]", text.lower()))
+    if lat > cyr and lat > 0:
+        return "en"
+    return "ru"
+
+
+def group_words_into_segments(
+    words: List[Any],
+    *,
+    fallback_text: str = "",
+    duration_sec: float = 0.0,
+    max_gap_sec: float = 1.2,
+    max_seg_sec: float = 12.0,
+    max_words: int = 28,
+) -> List[Dict[str, Any]]:
+    """Groups word-level timestamps from TinyASR into sentence-like segments."""
+    norm_words: List[Tuple[float, float, str]] = []
+    for w in words or []:
+        if isinstance(w, dict):
+            tok = str(w.get("text", "")).strip()
+            st = float(w.get("start", 0.0))
+            en = float(w.get("end", st))
+        else:
+            tok = str(getattr(w, "text", "")).strip()
+            st = float(getattr(w, "start", 0.0))
+            en = float(getattr(w, "end", st))
+        if tok:
+            norm_words.append((st, max(st, en), tok))
+
+    if not norm_words:
+        txt = (fallback_text or "").strip()
+        if not txt:
+            return []
+        return [{
+            "start": 0.0,
+            "end": round(max(0.0, float(duration_sec)), 2),
+            "text": txt,
+            "avg_logprob": None,
+            "no_speech_prob": None,
+            "compression_ratio": None,
+        }]
+
+    segments: List[Dict[str, Any]] = []
+    buf: List[Tuple[float, float, str]] = []
+
+    def flush() -> None:
+        if not buf:
+            return
+        text = re.sub(r"\s+([,.;:!?])", r"\1", " ".join(w[2] for w in buf)).strip()
+        if text:
+            segments.append({
+                "start": round(buf[0][0], 2),
+                "end": round(buf[-1][1], 2),
+                "text": text,
+                "avg_logprob": None,
+                "no_speech_prob": None,
+                "compression_ratio": None,
+            })
+        buf.clear()
+
+    for st, en, tok in norm_words:
+        if buf:
+            gap = st - buf[-1][1]
+            span = en - buf[0][0]
+            if gap >= max_gap_sec or span >= max_seg_sec or len(buf) >= max_words:
+                flush()
+        buf.append((st, en, tok))
+        if tok[-1] in ".!?":
+            flush()
+    flush()
+    return segments
+
+
+def _load_tinyasr_model(pack: str):
+    try:
+        from tinyasr import Model
+    except ImportError as exc:
+        raise RuntimeError(
+            "TinyASR is not installed. Install with: pip install --only-binary=:all: tinyasr "
+            "(CPU-only, ~34 MB, requires Python 3.12+)."
+        ) from exc
+
+    threads = max(1, os.cpu_count() or 2)
+    candidates = [pack] if pack != "en-ru-uk" else ["en-ru-uk", "ru"]
+    last_err: Optional[Exception] = None
+    for cand in candidates:
+        try:
+            return Model(cand, threads=threads), cand
+        except Exception as exc:
+            last_err = exc
+    raise RuntimeError(f"Failed to load TinyASR pack '{pack}': {last_err}") from last_err
+
+
+def _transcribe_wav_tinyasr(
+    wav_path: str,
+    cfg: AudioPipelineConfig,
+    preloaded_model: Any = None,
+) -> Dict[str, Any]:
+    import soundfile as sf
+
+    pack = parse_tinyasr_pack(cfg.asr_model)
+    owns_model = preloaded_model is None
+    model = preloaded_model
+    loaded_pack = pack
+    if owns_model:
+        model, loaded_pack = _load_tinyasr_model(pack)
+
+    try:
+        duration = float(sf.info(wav_path).duration)
+        if cfg.language_hint:
+            res = model.transcribe(wav_path, language=cfg.language_hint)
+        else:
+            try:
+                res = model.transcribe(wav_path)
+            except TypeError:
+                res = model.transcribe(wav_path, language="ru")
+
+        full_text = (getattr(res, "text", "") or "").strip()
+        words = getattr(res, "words", None) or []
+        segments = group_words_into_segments(
+            words,
+            fallback_text=full_text,
+            duration_sec=duration,
+        )
+        detected_lang = getattr(res, "language", None) or _detect_language_from_text(
+            full_text, hint=cfg.language_hint
+        )
+        return {
+            "model": f"tinyasr:{loaded_pack}",
+            "detected_language": str(detected_lang),
+            "language_probability": None,
+            "duration_sec": round(duration, 2),
+            "segments": segments,
+        }
+    finally:
+        if owns_model and model is not None:
+            del model
+            gc.collect()
 
 
 def _transcribe_wav(
@@ -543,51 +706,60 @@ def _transcribe_wav(
     cfg: AudioPipelineConfig,
     slide_terms: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
+    if is_tinyasr_model(cfg.asr_model):
+        return _transcribe_wav_tinyasr(wav_path, cfg)
+
     import torch
     from faster_whisper import WhisperModel
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     compute_type = "float16" if device == "cuda" else "int8"
     model = WhisperModel(cfg.asr_model, device=device, compute_type=compute_type)
-    sig_params = inspect.signature(model.transcribe).parameters
+    try:
+        sig_params = inspect.signature(model.transcribe).parameters
 
-    prompt = build_initial_prompt(cfg.initial_prompt, slide_terms)
-    kwargs: Dict[str, Any] = dict(
-        language=cfg.language_hint,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 500},
-        word_timestamps=True,
-        condition_on_previous_text=False,
-        no_speech_threshold=0.6,
-        compression_ratio_threshold=2.4,
-        log_prob_threshold=-1.0,
-        beam_size=5,
-        initial_prompt=prompt,
-    )
-    if "hallucination_silence_threshold" in sig_params:
-        kwargs["hallucination_silence_threshold"] = 2.0
-    if cfg.language_hint is None and "multilingual" in sig_params:
-        kwargs["multilingual"] = True
+        prompt = build_initial_prompt(cfg.initial_prompt, slide_terms)
+        kwargs: Dict[str, Any] = dict(
+            language=cfg.language_hint,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 500},
+            word_timestamps=True,
+            condition_on_previous_text=False,
+            no_speech_threshold=0.6,
+            compression_ratio_threshold=2.4,
+            log_prob_threshold=-1.0,
+            beam_size=5,
+            initial_prompt=prompt,
+        )
+        if "hallucination_silence_threshold" in sig_params:
+            kwargs["hallucination_silence_threshold"] = 2.0
+        if cfg.language_hint is None and "multilingual" in sig_params:
+            kwargs["multilingual"] = True
 
-    segs_gen, info = model.transcribe(wav_path, **kwargs)
-    segments = []
-    for s in segs_gen:
-        segments.append({
-            "start": round(float(s.start), 2),
-            "end": round(float(s.end), 2),
-            "text": s.text.strip(),
-            "avg_logprob": round(float(s.avg_logprob), 3),
-            "no_speech_prob": round(float(s.no_speech_prob), 3),
-            "compression_ratio": round(float(s.compression_ratio), 3),
-        })
+        segs_gen, info = model.transcribe(wav_path, **kwargs)
+        segments = []
+        for s in segs_gen:
+            segments.append({
+                "start": round(float(s.start), 2),
+                "end": round(float(s.end), 2),
+                "text": s.text.strip(),
+                "avg_logprob": round(float(s.avg_logprob), 3),
+                "no_speech_prob": round(float(s.no_speech_prob), 3),
+                "compression_ratio": round(float(s.compression_ratio), 3),
+            })
 
-    return {
-        "model": cfg.asr_model,
-        "detected_language": info.language,
-        "language_probability": round(float(info.language_probability), 3),
-        "duration_sec": round(float(info.duration), 2),
-        "segments": segments,
-    }
+        return {
+            "model": cfg.asr_model,
+            "detected_language": info.language,
+            "language_probability": round(float(info.language_probability), 3),
+            "duration_sec": round(float(info.duration), 2),
+            "segments": segments,
+        }
+    finally:
+        del model
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
 
 def _analyze_acoustics(
@@ -791,6 +963,10 @@ def _diarize_qa(
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
+            del diar
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
     else:
         from speechbrain.inference.speaker import EncoderClassifier
 
@@ -798,23 +974,29 @@ def _diarize_qa(
             source="speechbrain/spkrec-ecapa-voxceleb",
             run_opts={"device": device},
         )
-        with torch.no_grad():
-            anc_t = torch.tensor(anchor_audio, dtype=torch.float32).unsqueeze(0).to(device)
-            anc_emb = F.normalize(ecapa.encode_batch(anc_t).squeeze(), dim=-1)
-            for seg in ac["qa_speech_segs"]:
-                s0, s1 = int(seg["start"] * sr), int(seg["end"] * sr)
-                chunk = audio[s0:s1]
-                if len(chunk) < int(0.4 * sr):
-                    continue
-                seg_t = torch.tensor(chunk, dtype=torch.float32).unsqueeze(0).to(device)
-                seg_emb = F.normalize(ecapa.encode_batch(seg_t).squeeze(), dim=-1)
-                sim = float(torch.dot(anc_emb, seg_emb).item())
-                qa_turns.append({
-                    "start": round(float(seg["start"]), 2),
-                    "end": round(float(seg["end"]), 2),
-                    "role": "STUDENT" if sim >= cfg.ecapa_similarity_threshold else "COMMITTEE",
-                    "cosine_sim": round(sim, 3),
-                })
+        try:
+            with torch.no_grad():
+                anc_t = torch.tensor(anchor_audio, dtype=torch.float32).unsqueeze(0).to(device)
+                anc_emb = F.normalize(ecapa.encode_batch(anc_t).squeeze(), dim=-1)
+                for seg in ac["qa_speech_segs"]:
+                    s0, s1 = int(seg["start"] * sr), int(seg["end"] * sr)
+                    chunk = audio[s0:s1]
+                    if len(chunk) < int(0.4 * sr):
+                        continue
+                    seg_t = torch.tensor(chunk, dtype=torch.float32).unsqueeze(0).to(device)
+                    seg_emb = F.normalize(ecapa.encode_batch(seg_t).squeeze(), dim=-1)
+                    sim = float(torch.dot(anc_emb, seg_emb).item())
+                    qa_turns.append({
+                        "start": round(float(seg["start"]), 2),
+                        "end": round(float(seg["end"]), 2),
+                        "role": "STUDENT" if sim >= cfg.ecapa_similarity_threshold else "COMMITTEE",
+                        "cosine_sim": round(sim, 3),
+                    })
+        finally:
+            del ecapa
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
     st_sec = round(sum(t["end"] - t["start"] for t in qa_turns if t["role"] == "STUDENT"), 2)
     tot_sec = sum(t["end"] - t["start"] for t in qa_turns)
@@ -881,6 +1063,8 @@ def analyze_defense_audio(
 
         notify(72, f"Running Q&A speaker diarization ({cfg.diarizer})...")
         qa_turns, qa_stats = _diarize_qa(ac, qa_start_sec, cfg)
+        ac.pop("audio", None)
+        gc.collect()
 
         qa_dialogue = []
         student_qa_parts = []
@@ -918,7 +1102,8 @@ def analyze_defense_audio(
         qa_st_wpm = round(qa_lex["total_words"] / (qa_st_sec / 60.0), 1) if qa_st_sec >= 10.0 else None
         wpm_ratio = round(qa_st_wpm / artic_rate_wpm, 2) if (qa_st_wpm and artic_rate_wpm > 0) else None
 
-        avg_logprob = round(float(np.mean([s["avg_logprob"] for s in pres_segs])), 3) if pres_segs else -1.0
+        logprobs = [s["avg_logprob"] for s in pres_segs if s.get("avg_logprob") is not None]
+        avg_logprob = round(float(np.mean(logprobs)), 3) if logprobs else None
         audio_quality = {
             **ac["audio_quality"],
             "asr_avg_logprob": avg_logprob,

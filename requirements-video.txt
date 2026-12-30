@@ -12,3 +12,5 @@ scikit-image>=0.22.0
 pytesseract>=0.3.10
 # Optional: enable --diarizer pyannote (requires HF_TOKEN)
 # pyannote.audio>=3.1
+# Optional: CPU-only ASR alternative (~34 MB, 0 VRAM, Python 3.12+): --asr-model tinyasr
+# tinyasr
