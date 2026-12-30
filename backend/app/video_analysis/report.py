@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .audio_pipeline import DEFAULT_THRESHOLDS, evaluate_criteria_signals
 
-DEFAULT_CRITERIA_PATH = Path(__file__).resolve().parent / "criteria_config.json"
+DEFAULT_CRITERIA_PATH = Path(__file__).resolve().parents[3] / "config" / "video_analysis" / "criteria_config.json"
 
 PROVIDERS = {
     "openai": ("https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY"),

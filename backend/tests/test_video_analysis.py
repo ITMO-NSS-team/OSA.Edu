@@ -181,6 +181,13 @@ class TestReportAndOrchestration(unittest.TestCase):
         self.assertEqual(parsed["overall_criticality"], "warning")
         self.assertEqual(parsed["readiness_score_0_10"], 7.4)
 
+    def test_criteria_config_loaded_from_repo_config_dir(self):
+        self.assertTrue(report_mod.DEFAULT_CRITERIA_PATH.is_file())
+        self.assertEqual(report_mod.DEFAULT_CRITERIA_PATH.parts[-3:], ("config", "video_analysis", "criteria_config.json"))
+        cfg = report_mod.load_criteria_config()
+        self.assertIn("Research", cfg["tracks_rubric_0_3"]["tracks"])
+        self.assertGreaterEqual(len(cfg["admission_blockers"]), 4)
+
     def test_offline_report_generation(self):
         defense = {
             "source_file": "student_01.mp4",

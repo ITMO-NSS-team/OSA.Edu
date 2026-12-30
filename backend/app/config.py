@@ -29,6 +29,7 @@ VIDEO_ANALYSIS_RUNS_DIR = VIDEO_ANALYSIS_DIR / "runs"
 VIDEO_ANALYSIS_JOBS_FILE = VIDEO_ANALYSIS_DIR / "jobs.json"
 CONFIG_DIR = ROOT / "config"
 RULES_DIR = ROOT / "rules-data"
+VIDEO_ANALYSIS_CRITERIA_PATH = CONFIG_DIR / "video_analysis" / "criteria_config.json"
 
 for directory in (
     DATA_DIR,

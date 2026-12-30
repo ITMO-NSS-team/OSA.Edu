@@ -6,7 +6,7 @@ Defense video/audio analysis module for OSA.Edu (#28).
 - `segmenter.py` — splits long recordings (>30 min in `auto` mode) into per-speaker clips using chunked ASR, LLM/heuristic boundary detection, and `ffmpeg -c copy`.
 - `slide_extractor.py` — 1 FPS frame extraction, SSIM slide transitions, Tesseract OCR (`rus+eng`).
 - `audio_pipeline.py` — transcription (`faster-whisper` on GPU or `tinyasr` on CPU), Silero-VAD pauses/SNR, `librosa.pyin` pitch variation, Q&A diarization (`ecapa` / `pyannote`), slide alignment and ROUGE.
-- `report.py` — structured `.json` and `.md` reports (LLM or offline calibrated thresholds).
+- `report.py` — structured `.json` and `.md` reports (LLM or offline calibrated thresholds from `config/video_analysis/criteria_config.json`).
 
 ## Setup
 ```bash

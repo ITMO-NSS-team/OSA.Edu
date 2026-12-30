@@ -26,7 +26,10 @@ if hasattr(sys.stderr, "reconfigure"):
 
 
 DEFAULT_BASE_URL = os.getenv("OSA_EDU_BASE_URL", "http://127.0.0.1:8787")
-CHECKS = ("full", "literature", "normcontrol", "reproducibility")
+CHECKS = ("full", "literature", "normcontrol", "reproducibility", "video")
+DOCUMENT_CHECKS = {"full", "literature", "normcontrol", "reproducibility"}
+DOCUMENT_EXTENSIONS = {".pdf", ".docx"}
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4a", ".wav", ".mp3"}
 APPENDIX_HEADING_RE = re.compile(
     r"^(?:приложени[ея]|appendix)\s+[A-ZА-ЯЁ0-9]+(?:\s*[.:\-–—]\s*.*|\s+.*)?$",
     re.IGNORECASE,
@@ -338,11 +341,65 @@ def _run_reproducibility(args: argparse.Namespace, root: Path) -> dict[str, Any]
     return {"job_id": job_id, "status": job.get("status"), "error": job.get("error"), "artifacts": artifacts, "artifact_errors": artifact_errors}
 
 
+def _run_video(args: argparse.Namespace, root: Path) -> dict[str, Any]:
+    if args.file.suffix.lower() not in VIDEO_EXTENSIONS:
+        allowed = ", ".join(sorted(VIDEO_EXTENSIONS))
+        raise OsaEduError(f"Проверка видео поддерживает форматы: {allowed}.")
+    status = _json_request(args.base_url, "/api/video-analysis/status", timeout=60)
+    stage = root / "video"
+    _write_json(stage / "status.json", status)
+    if not isinstance(status, dict) or not status.get("audioReady"):
+        missing = ", ".join(status.get("missingAudioDeps", [])) if isinstance(status, dict) else "unknown"
+        raise OsaEduError(f"Бэкенд анализа видео не готов (не хватает: {missing}); подробности в status.json.")
+
+    asr_model = args.asr_model
+    if not asr_model:
+        if status.get("tinyasrReady") and (not status.get("fasterWhisperReady") or status.get("device") == "cpu"):
+            asr_model = "tinyasr"
+        else:
+            asr_model = "large-v3-turbo"
+
+    fields = {
+        "track": args.track,
+        "asrModel": asr_model,
+        "analyzeSlides": "false" if args.no_slides else "true",
+        "llmProvider": args.llm_provider,
+        "segmentationMode": args.segmentation_mode,
+        "chunkDurationMin": str(args.chunk_min),
+        "keepClips": "true",
+    }
+    created = _submit(args.base_url, "/api/video-analysis/jobs", args.file, fields)
+    if not isinstance(created, dict):
+        raise OsaEduError("OSA.Edu не вернул созданную задачу анализа видео.")
+    job_id = str(created.get("id") or "")
+    job = _poll(
+        "video",
+        lambda: _json_request(args.base_url, f"/api/video-analysis/jobs/{job_id}"),
+        {"completed", "failed", "cancelled"},
+        timeout_seconds=args.timeout_seconds,
+        poll_seconds=args.poll_seconds,
+    )
+    _write_json(stage / "job.json", job)
+    artifacts: dict[str, str] = {
+        "status": str((stage / "status.json").resolve()),
+        "job": str((stage / "job.json").resolve()),
+    }
+    artifact_errors: list[str] = []
+    if job.get("status") == "completed":
+        _try_download(args.base_url, f"/api/video-analysis/jobs/{job_id}/report.json", stage / "report.json", artifacts, artifact_errors, "report_json")
+        _try_download(args.base_url, f"/api/video-analysis/jobs/{job_id}/report.md", stage / "report.md", artifacts, artifact_errors, "report_markdown")
+        summary = job.get("summary")
+        if isinstance(summary, dict) and summary.get("isMultiDefense"):
+            _try_download(args.base_url, f"/api/video-analysis/jobs/{job_id}/reports.zip", stage / "reports.zip", artifacts, artifact_errors, "reports_zip")
+    return {"job_id": job_id, "status": job.get("status"), "error": job.get("error"), "artifacts": artifacts, "artifact_errors": artifact_errors}
+
+
 RUNNERS: dict[str, Callable[[argparse.Namespace, Path], dict[str, Any]]] = {
     "full": _run_full,
     "literature": _run_literature,
     "normcontrol": _run_normcontrol,
     "reproducibility": _run_reproducibility,
+    "video": _run_video,
 }
 
 
@@ -491,7 +548,15 @@ def _run(args: argparse.Namespace) -> int:
     args.file = args.file.expanduser().resolve()
     if not args.file.is_file():
         raise OsaEduError(f"Файл не найден: {args.file}")
-    if args.file.suffix.lower() not in {".pdf", ".docx"}:
+    suffix = args.file.suffix.lower()
+    has_video = "video" in args.checks
+    has_doc = any(c in DOCUMENT_CHECKS for c in args.checks)
+    if has_video and has_doc:
+        raise OsaEduError("Этап video нельзя смешивать в одном запуске с проверками документов (PDF/DOCX).")
+    if has_video:
+        if suffix not in VIDEO_EXTENSIONS:
+            raise OsaEduError(f"Для video поддерживаются форматы: {', '.join(sorted(VIDEO_EXTENSIONS))}.")
+    elif suffix not in DOCUMENT_EXTENSIONS:
         raise OsaEduError("OSA.Edu принимает PDF или DOCX; отдельные этапы могут поддерживать только PDF.")
     source_file = args.file
     args.base_url = _base_url(args.base_url)
@@ -557,6 +622,12 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--model", default="")
     run.add_argument("--profile", choices=("core", "full"), default="core")
     run.add_argument("--repository", default="")
+    run.add_argument("--track", choices=("Research", "Industry", "Startup", "Education"), default="Research")
+    run.add_argument("--asr-model", default="", help="ASR model for video check (e.g. large-v3-turbo, tinyasr).")
+    run.add_argument("--segmentation-mode", choices=("auto", "multi", "single"), default="auto")
+    run.add_argument("--llm-provider", default="auto")
+    run.add_argument("--no-slides", action="store_true", help="Skip slide OCR/ROUGE during video check.")
+    run.add_argument("--chunk-min", type=_positive_int, default=10)
     run.add_argument(
         "--exclude-appendices",
         action="store_true",

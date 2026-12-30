@@ -43,4 +43,15 @@ Terminal states: `completed`, `failed`, `cancelled`.
 
 Terminal states: `completed`, `failed`, `cancelled`.
 
+## Video analysis
+
+- `GET /api/video-analysis/status` — environment check (`audioReady`, `fasterWhisperReady`, `tinyasrReady`, `slidesReady`, `device`).
+- `POST /api/video-analysis/jobs` — multipart video/audio upload (`track`, `asrModel`, `segmentationMode`, `llmProvider`, `analyzeSlides`, `chunkDurationMin`, `keepClips`).
+- `GET /api/video-analysis/jobs/{id}`
+- `GET /api/video-analysis/jobs/{id}/result`
+- `GET /api/video-analysis/jobs/{id}/report.md`
+- `GET /api/video-analysis/jobs/{id}/reports.zip` (multi-speaker sessions)
+
+Terminal states: `completed`, `failed`, `cancelled`.
+
 The queues are asynchronous. Do not treat successful submission as completed analysis.
