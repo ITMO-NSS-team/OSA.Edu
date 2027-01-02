@@ -186,6 +186,8 @@ def make_report(
     # Suppress the score until all technical stages required by the profile
     # complete; an incomplete run cannot support a meaningful numeric score.
     score = None if (health.get("status") == "technical_incomplete" or coverage < 0.6 or pass_weight + violation_weight == 0) else round(100 * pass_weight / (pass_weight + violation_weight))
+    if profile == 'video':
+        score = None  # Transcript-only criteria are experimental, not a calibrated grade.
 
     counts = {
         "critical": sum(1 for x in violations if x.get("severity") == "critical"),
@@ -198,7 +200,11 @@ def make_report(
         "notApplicable": count("not_applicable"),
         "notChecked": count("not_checked"),
     }
-    if score is None:
+    if profile == 'video':
+        summary = (f"По транскрипту проверено {len(checked)} из {len(applicable)} применимых критериев. "
+                   f"Нарушено: {counts['violation']}; неопределённо: {counts['uncertain']}; "
+                   f"не обработано: {counts['notChecked']}. Слайды и видео не анализировались.")
+    elif score is None:
         if health.get("status") == "technical_incomplete":
             summary = f"Проверено {len(checked)} из {len(applicable)} применимых правил. Оценка не рассчитана: отчёт технически неполный."
         else:
@@ -298,18 +304,21 @@ def _meaningful_diagnostic(item: dict) -> bool:
 def report_to_markdown(name: str, report: dict[str, Any]) -> str:
     score = "не рассчитана" if report.get("score") is None else f"{report['score']}/100" + (" (предварительно)" if report.get("scoreIsProvisional") else "")
     catalog = {x.get("id"): x for x in report.get("ruleCatalog", [])}
+    video = report.get('profile') == 'video'
     lines = [
-        f"# Протокол нормоконтроля — {name}", "",
+        f"# {'Проверка видеодоклада по транскрипту' if video else 'Протокол нормоконтроля'} — {name}", "",
         f"**Набор правил:** {report.get('profileLabel', '—')}",
         f"**Статус отчёта:** {(report.get('reportHealth') or {}).get('label', '—')}",
         *([f"**Почему:** {' '.join((report.get('reportHealth') or {}).get('reasons', []))}"] if (report.get('reportHealth') or {}).get('reasons') else []),
         f"**Оценка по проверенным правилам:** {score}",
         f"**Покрытие правил:** {round(float(report.get('coverage',0))*100)} % ({report.get('checkedRules',0)} проверенных из {report.get('totalRules',0)} правил профиля)",
-        f"**Покрытие автоматических кандидатов:** {round(float(report.get('automaticCandidateCoverage', report.get('candidateCoverage',0)))*100)} %",
-        f"**Классификация найденных обозначений:** {round(float(report.get('abbreviationCoverage',1))*100)} %",
-        f"**Полнота применения правил к обозначениям:** {round(float(report.get('abbreviationRuleCoverage',1))*100)} %", "",
+        *([] if video else [
+            f"**Покрытие автоматических кандидатов:** {round(float(report.get('automaticCandidateCoverage', report.get('candidateCoverage',0)))*100)} %",
+            f"**Классификация найденных обозначений:** {round(float(report.get('abbreviationCoverage',1))*100)} %",
+            f"**Полнота применения правил к обозначениям:** {round(float(report.get('abbreviationRuleCoverage',1))*100)} %",
+        ]), "",
         f"Нарушено: {report['counts']['violation']}; выполнено: {report['counts']['pass']}; неопределённо: {report['counts']['uncertain']}; не обработано: {report['counts']['notChecked']}; неприменимо: {report['counts']['notApplicable']}.", "",
-        "> Оценка не является решением о допуске к защите. Смысловые замечания и исправления необходимо проверить вручную.", "",
+        "> Результат основан только на транскрипте; слайды, изображение и звук не проверялись. Выводы модели нужно проверить вручную." if video else "> Оценка не является решением о допуске к защите. Смысловые замечания и исправления необходимо проверить вручную.", "",
         "## Краткий итог", str(report.get("summary", "")), "",
     ]
     if report.get('coverageMetrics'):

@@ -35,6 +35,7 @@ export function RulesPage({ profile, rules, loading, onProfileChange }: Props) {
       <div><h1>{t.title}</h1><p>{t.subtitle}</p></div>
       <select className="compact-select" value={profile} onChange={(event) => onProfileChange(event.target.value as CheckProfile)}>
         <option value="core">{t.core}</option><option value="full">{t.full}</option><option value="vkrcheck">{t.vkrcheck}</option><option value="itmo_master">ВКР ИТМО (магистратура)</option>
+        <option value="video">{language === "ru" ? "Видеодоклад (транскрипт, MVP)" : "Video presentation (transcript, MVP)"}</option>
       </select>
     </div>
 

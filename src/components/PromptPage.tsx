@@ -11,6 +11,7 @@ interface Props {
   onRulePromptChange: (value: string) => void;
   onMapPromptChange: (value: string) => void;
   onError: (message: string) => void;
+  transcriptMode?: boolean;
 }
 
 export function PromptPage(props: Props) {
@@ -21,9 +22,10 @@ export function PromptPage(props: Props) {
     copyError: "Could not copy the prompt.", title: "Prompts", subtitle: "Both prompts are readable and are stored with every new job.", copy: "Copy", restore: "Restore default", rules: "Rule checking", map: "Document map", source: "Source", chars: "characters", rulesHint: "This prompt is used for semantic rule checking.", mapHint: "This prompt is used to extract document elements, build relationships, and verify the map.",
   };
   const [kind, setKind] = useState<PromptKind>("rules");
-  const value = kind === "rules" ? props.rulePrompt : props.mapPrompt;
-  const defaultValue = kind === "rules" ? props.defaultRulePrompt : props.defaultMapPrompt;
-  const change = kind === "rules" ? props.onRulePromptChange : props.onMapPromptChange;
+  const activeKind = props.transcriptMode ? "rules" : kind;
+  const value = activeKind === "rules" ? props.rulePrompt : props.mapPrompt;
+  const defaultValue = activeKind === "rules" ? props.defaultRulePrompt : props.defaultMapPrompt;
+  const change = activeKind === "rules" ? props.onRulePromptChange : props.onMapPromptChange;
 
   async function copy() {
     try { await navigator.clipboard.writeText(value); }
@@ -34,7 +36,7 @@ export function PromptPage(props: Props) {
     <div className="page-title">
       <div>
         <h1>{t.title}</h1>
-        <p>{t.subtitle}</p>
+        <p>{props.transcriptMode ? (language === "ru" ? "Промпт проверки транскрипта. Структурная карта ВКР здесь не используется." : "Transcript checking prompt. The thesis document map is not used here.") : t.subtitle}</p>
       </div>
       <div className="actions">
         <button className="button secondary" onClick={copy}>{t.copy}</button>
@@ -43,17 +45,17 @@ export function PromptPage(props: Props) {
     </div>
 
     <div className="prompt-tabs">
-      <button className={kind === "rules" ? "active" : ""} onClick={() => setKind("rules")}>{t.rules}</button>
-      <button className={kind === "map" ? "active" : ""} onClick={() => setKind("map")}>{t.map}</button>
+      <button className={activeKind === "rules" ? "active" : ""} onClick={() => setKind("rules")}>{t.rules}</button>
+      {!props.transcriptMode && <button className={activeKind === "map" ? "active" : ""} onClick={() => setKind("map")}>{t.map}</button>}
     </div>
 
     <div className="panel prompt-editor">
       <div className="row between prompt-meta">
-        <span>{t.source}: <code>{kind === "rules" ? "config/semantic-prompt.txt" : "config/document-map-prompt.txt"}</code></span>
+        <span>{t.source}: <code>{activeKind === "rules" ? props.transcriptMode ? "config/video-semantic-prompt.txt" : "config/semantic-prompt.txt" : "config/document-map-prompt.txt"}</code></span>
         <span>{value.length.toLocaleString(language === "ru" ? "ru" : "en")} {t.chars}</span>
       </div>
       <textarea value={value} onChange={(event) => change(event.target.value)} spellCheck={false} />
-      <p className="hint">{kind === "rules" ? t.rulesHint : t.mapHint}</p>
+      <p className="hint">{activeKind === "rules" ? t.rulesHint : t.mapHint}</p>
     </div>
   </section>;
 }

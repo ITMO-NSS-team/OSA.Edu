@@ -88,9 +88,9 @@ def report_to_pdf(
         rightMargin=16 * mm,
         topMargin=17 * mm,
         bottomMargin=18 * mm,
-        title=f"Протокол нормоконтроля - {name}",
+        title=f"{'Проверка видеодоклада по транскрипту' if (profile or report.get('profile')) == 'video' else 'Протокол нормоконтроля'} - {name}",
         author="OSA.Edu",
-        subject="Отчёт автоматизированной проверки ВКР",
+        subject="Проверка видеодоклада по транскрипту" if (profile or report.get('profile')) == "video" else "Отчёт автоматизированной проверки ВКР",
     )
 
     story: list[Any] = []
@@ -116,7 +116,7 @@ def report_to_pdf(
         canvas.saveState()
         canvas.setFillColor(colors.HexColor("#6B7178"))
         canvas.setFont(regular_font, 8)
-        canvas.drawString(doc.leftMargin, 9 * mm, "OSA.Edu - протокол нормоконтроля")
+        canvas.drawString(doc.leftMargin, 9 * mm, "OSA.Edu - проверка видеодоклада" if (profile or report.get('profile')) == "video" else "OSA.Edu - протокол нормоконтроля")
         canvas.drawRightString(A4[0] - doc.rightMargin, 9 * mm, f"Страница {canvas.getPageNumber()}")
         canvas.restoreState()
 
@@ -150,9 +150,10 @@ def _cover(
         [_p("Полнота правил по обозначениям", styles["metric_label"]), _p(f"{abbreviation_rule_coverage}%", styles["metric_value"])],
         [_p("Профиль", styles["metric_label"]), _p(profile_label(profile or report.get("profile")), styles["metric_value"])],
     ]
-    if report.get('coverageMetrics'):
+    if report.get('coverageMetrics') or (profile or report.get('profile')) == 'video':
         rows = [row for row in rows if not any(label in str(row) for label in ('Покрытие автоматических кандидатов', 'Классификация найденных обозначений', 'Полнота правил по обозначениям'))]
-        rows += [[_p('Границы проверки', styles['metric_label']), _p(line, styles['metric_value'])] for line in coverage_lines(report)]
+        if report.get('coverageMetrics'):
+            rows += [[_p('Границы проверки', styles['metric_label']), _p(line, styles['metric_value'])] for line in coverage_lines(report)]
     metric_table = Table(rows, colWidths=[62 * mm, 112 * mm], hAlign="LEFT")
     metric_table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F5F6F7")),
@@ -184,7 +185,7 @@ def _cover(
 
     result: list[Any] = [
         Paragraph("OSA.Edu", styles["eyebrow"]),
-        Paragraph("Протокол нормоконтроля", styles["title"]),
+        Paragraph("Проверка видеодоклада по транскрипту" if (profile or report.get('profile')) == "video" else "Протокол нормоконтроля", styles["title"]),
         Paragraph(name, styles["document_name"]),
     ]
     if generated_at:

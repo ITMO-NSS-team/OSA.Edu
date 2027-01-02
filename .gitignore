@@ -75,6 +75,7 @@ target/
 
 # Jupyter Notebook
 .ipynb_checkpoints
+experiments/video-samples/generated/
 
 # IPython
 profile_default/

@@ -8,6 +8,7 @@ def _read(name: str) -> str:
     return path.read_text(encoding='utf-8').strip() if path.exists() else ''
 
 DEFAULT_PROMPT = _read('semantic-prompt.txt')
+DEFAULT_VIDEO_PROMPT = _read('video-semantic-prompt.txt')
 DEFAULT_MAP_PROMPT = _read('document-map-prompt.txt')
 DEFAULT_MAP_VERIFIER_PROMPT = _read('document-map-verifier-prompt.txt')
 DEFAULT_ADDITIONAL_CRITERIA = ''

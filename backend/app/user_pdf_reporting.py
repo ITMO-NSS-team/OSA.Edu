@@ -136,7 +136,7 @@ def report_to_user_pdf(
         bottomMargin=18 * mm,
         title=f"Отчёт проверки - {name}",
         author="OSA.Edu",
-        subject="Пользовательский отчёт автоматизированной проверки ВКР",
+        subject="Проверка видеодоклада по транскрипту" if (profile or report.get("profile")) == "video" else "Пользовательский отчёт автоматизированной проверки ВКР",
     )
 
     catalog = {str(item.get("id")): item for item in report.get("ruleCatalog", []) or []}
@@ -202,7 +202,7 @@ def _cover(
     attention = _attention_rows(results, catalog)
     result: list[Any] = [
         Paragraph("OSA.Edu", styles["eyebrow"]),
-        Paragraph("Проверка диссертации", styles["title"]),
+        Paragraph("Проверка видеодоклада по транскрипту" if (profile or report.get("profile")) == "video" else "Проверка диссертации", styles["title"]),
         Paragraph(_safe(name), styles["document_name"]),
     ]
     if generated_at:

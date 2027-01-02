@@ -14,7 +14,7 @@ from .extraction import extract_document, read_extracted, save_extracted
 from .orchestration.checker import check_document
 from .reporting import make_report
 from .store import get_job, list_jobs, update_job
-from .util import map_is_confirmed, merge_usage, now_iso, unique
+from .util import empty_usage, map_is_confirmed, merge_usage, now_iso, unique
 
 _queue_task: asyncio.Task[None] | None = None
 _queue_lock = asyncio.Lock()
@@ -60,7 +60,45 @@ async def _prepare_structure(job: dict[str, Any]) -> None:
         performance.setdefault("extractionMs", round((time.perf_counter() - phase_started) * 1000))
         if len(document.get("text", "")) < 100:
             raise RuntimeError("Из файла удалось извлечь слишком мало текста. Попробуйте DOCX или PDF с текстовым слоем.")
-        await update_job(job["id"], {"extractedPath": extracted_path, "progress": 10, "progressMessage": "Текст извлечён. Готовим карту основных разделов."})
+        await update_job(job["id"], {"extractedPath": extracted_path, "progress": 10, "progressMessage": "Текст извлечён. Готовим транскрипт." if job.get("profile") == "video" else "Текст извлечён. Готовим карту основных разделов."})
+
+        if job.get("profile") == "video":
+            # A transcript is one ordered source, not a thesis with chapters.
+            # Keep the original extracted blocks so evidence retains PDF pages and timestamps.
+            blocks = document.get("blocks") or []
+            if not blocks:
+                raise RuntimeError("Транскрипт не содержит извлечённых текстовых блоков.")
+            document_map = {
+                "version": 4, "createdAt": now_iso(),
+                "provider": job.get("provider", "openrouter"), "model": job["model"],
+                "promptHash": "transcript-deterministic-v1", "status": "ready",
+                "elements": [{
+                    "id": "transcript", "type": "other", "label": "Полный транскрипт",
+                    "startBlockId": blocks[0]["id"], "endBlockId": blocks[-1]["id"],
+                    "blockIds": [blocks[0]["id"], blocks[-1]["id"]],
+                    "state": "confirmed", "source": "deterministic", "confidence": 1.0,
+                }],
+                "relations": [], "issues": [],
+                "warnings": ["Оценивается только транскрипт: слайды, изображение и звук недоступны."],
+                "usage": empty_usage(),
+                "extraction": {"totalBlocks": len(blocks), "processedBlocks": len(blocks), "totalBatches": 1, "processedBatches": 1},
+                "verification": {"status": "confirmed"},
+                "review": {"required": False, "confirmedByUser": False, "autoConfirmed": True,
+                           "confirmationMode": "transcript_auto", "confirmedAt": now_iso()},
+            }
+            document["map"] = document_map
+            save_extracted(job["id"], document)
+            if AUTO_DELETE_SOURCE:
+                try:
+                    Path(job["filePath"]).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            await update_job(job["id"], {
+                "status": "queued_check", "progress": 32,
+                "progressMessage": "Транскрипт подготовлен. Проверяем видео-критерии по тексту.",
+                "documentMap": document_map, "error": None, "finishedAt": None,
+            })
+            return
 
         map_prompt = job.get("mapPrompt") or DEFAULT_MAP_PROMPT
         if not map_can_be_reused(document.get("map"), job.get("provider", "openrouter"), job["model"], map_prompt):
@@ -149,7 +187,7 @@ async def _perform_check(job: dict[str, Any]) -> None:
         check_wall_started = time.perf_counter()
 
         await update_job(job["id"], {
-            "status": "checking", "progress": 35, "progressMessage": "Запускаем проверки по подтверждённой структуре документа.", "error": None,
+            "status": "checking", "progress": 35, "progressMessage": "Проверяем полный транскрипт." if job.get("profile") == "video" else "Запускаем проверки по подтверждённой структуре документа.", "error": None,
             "diagnostics": ((document.get("map") or {}).get("usage") or {}).get("diagnostics", []),
             "attempts": 0,
         })
@@ -204,7 +242,7 @@ async def _perform_check(job: dict[str, Any]) -> None:
                 "provider": job.get("provider", "openrouter"),
                 "model": job["model"],
                 "promptHash": _hash_text(job.get("prompt", "")),
-                "mapPromptHash": _hash_text(job.get("mapPrompt", "")),
+                "mapPromptHash": (document.get("map") or {}).get("promptHash") if job.get("profile") == "video" else _hash_text(job.get("mapPrompt", "")),
                 "performance": performance,
             },
         )

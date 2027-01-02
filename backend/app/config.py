@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / ".env")
 
-DATA_DIR = ROOT / "data"
+DATA_DIR = Path(os.getenv("OSA_EDU_DATA_DIR") or ROOT / "data")
 UPLOADS_DIR = DATA_DIR / "uploads"
 EXTRACTED_DIR = DATA_DIR / "extracted"
 JOBS_FILE = DATA_DIR / "jobs.json"

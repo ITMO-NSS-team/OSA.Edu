@@ -52,6 +52,7 @@ export default function App() {
   const [profile, setProfile] = useState<CheckProfile>("core");
   const [model, setModel] = useState("nvidia/nemotron-3-super-120b-a12b:free");
   const [prompt, setPrompt] = useState("");
+  const [videoPrompt, setVideoPrompt] = useState("");
   const [mapPrompt, setMapPrompt] = useState("");
   const [criteria, setCriteria] = useState("");
   const [error, setError] = useState("");
@@ -72,6 +73,7 @@ export default function App() {
       setJobs(jobData);
       setNormControlJobs(normControlData);
       setPrompt(healthData.defaults.prompt);
+      setVideoPrompt(healthData.defaults.videoPrompt);
       setMapPrompt(healthData.defaults.mapPrompt);
       setCriteria(healthData.defaults.additionalCriteria);
       setProfile(healthData.defaults.profile);
@@ -173,7 +175,7 @@ export default function App() {
 
     {error && <div className="global-error"><span>{error}</span><button onClick={() => setError("")}>×</button></div>}
 
-    {page === "check" && <CheckPage health={health} prompt={prompt} mapPrompt={mapPrompt} profile={profile} model={model} criteria={criteria}
+    {page === "check" && <CheckPage health={health} prompt={profile === "video" ? videoPrompt : prompt} mapPrompt={mapPrompt} profile={profile} model={model} criteria={criteria}
       onProfileChange={setProfile} onModelChange={setModel} onCriteriaChange={setCriteria} onOpenPrompt={() => setPage("prompt")}
       onOpenRules={() => { setRulesProfile(profile); setPage("rules"); }}
       onCreated={(created) => { setJobs((current) => [...created, ...current]); setPage("reports"); }} onError={setError} />}
@@ -183,8 +185,8 @@ export default function App() {
     {page === "repository-quality" && <RepositoryQualityPage initialRepository={roadmapTarget?.page === "repository-quality" ? roadmapTarget.repository : undefined} initialJobId={roadmapTarget?.page === "repository-quality" ? roadmapTarget.jobId : undefined} />}
     {page === "language" && <LanguagePage models={health.models} configured={health.configured} />}
 
-    {page === "prompt" && <PromptPage rulePrompt={prompt} mapPrompt={mapPrompt} defaultRulePrompt={health.defaults.prompt} defaultMapPrompt={health.defaults.mapPrompt}
-      onRulePromptChange={setPrompt} onMapPromptChange={setMapPrompt} onError={setError} />}
+    {page === "prompt" && <PromptPage rulePrompt={profile === "video" ? videoPrompt : prompt} mapPrompt={mapPrompt} defaultRulePrompt={profile === "video" ? health.defaults.videoPrompt : health.defaults.prompt} defaultMapPrompt={health.defaults.mapPrompt} transcriptMode={profile === "video"}
+      onRulePromptChange={profile === "video" ? setVideoPrompt : setPrompt} onMapPromptChange={setMapPrompt} onError={setError} />}
 
     {page === "normcontrol" && <NormControlPage health={health} jobs={normControlJobs}
       onCreated={(created) => setNormControlJobs((current) => [created, ...current])} onChanged={loadNormControlJobs} onError={setError} />}

@@ -20,7 +20,7 @@ STOP_WORDS = {
     'такие','такого','требование','совет'
 }
 
-PROFILE_LABELS = {'full': 'Полный', 'core': 'Ядро', 'vkrcheck': 'VkrCheck', 'itmo_master': 'ВКР ИТМО (магистратура)'}
+PROFILE_LABELS = {'full': 'Полный', 'core': 'Ядро', 'vkrcheck': 'VkrCheck', 'itmo_master': 'ВКР ИТМО (магистратура)', 'video': 'Видеодоклад (транскрипт, MVP)'}
 
 
 def profile_label(profile: str | None) -> str:
@@ -126,6 +126,37 @@ def load_rule_registry() -> dict[str, list[dict[str, Any]]]:
              'automation': automation[item['id']],
              'sourceUrl': f"/api/rule-sources/itmo_master.pdf#page={item['normativeReference']['pages'][0]}"}
             for item in itmo]
+    video: list[dict[str, Any]] = []
+    for idx, row in enumerate(_read_rows(RULES_DIR / 'video.csv', ',')[1:], start=2):
+        if len(row) != 5 or not re.fullmatch(r'V\d+', row[1].strip()):
+            raise RuntimeError(f'Invalid video criterion at rules-data/video.csv:{idx}')
+        group, number, requirement, correct, incorrect = (cell.strip() for cell in row)
+        unavailable = number == 'V1'  # Reading slides cannot be judged from speech alone.
+        video.append({
+            'id': f'VIDEO-{number}', 'sourceNumber': number,
+            'category': re.sub(r'^Группа\s+\d+\.\s*', '', group, flags=re.I).strip(),
+            'title': _title(requirement), 'requirement': requirement,
+            'correctExample': correct, 'incorrectExample': incorrect,
+            'sourceLabel': 'video_criteria.csv', 'sourceLine': idx,
+            'layer': 'video', 'mode': 'manual' if unavailable else 'semantic',
+            'scope': 'document', 'severity': 'major', 'weight': 3,
+            'dedupKey': f'video:{number}',
+            'engineKind': 'unavailable' if unavailable else 'semantic',
+            'requiredFacts': ['document_text'],
+            'routing': (
+                {'strategy': 'unavailable', 'reason': 'Нужны запись выступления и слайды: по одному транскрипту нельзя определить, зачитывает ли докладчик текст слайдов.'}
+                if unavailable else {'strategy': 'llm', 'selectors': ['whole_document'], 'exhaustive': True}
+            ),
+            'ruleGuidance': (
+                'Оценивай только слова, доступные в транскрипте, с учётом меток времени. '
+                'Не приписывай докладчику содержание слайдов, жесты, интонацию или визуальные результаты. '
+                'Транскрипция может содержать ошибки распознавания: при существенной неоднозначности верни uncertain. '
+                'Для V13–V15 сначала установи, есть ли в записи соответствующие вопросы или замечания комиссии; '
+                'если их нет, верни not_applicable. Если есть, оценивай конкретные пары вопрос–ответ. '
+                'Не объявляй отсутствие элемента нарушением по одному отрывку: просматривай всю запись.'
+            ),
+            'keywords': tokenize(f'{group} {requirement} {incorrect}'),
+        })
     catalog_ids = {item['id'] for item in [*core, *soft, *itmo]}
     manifest_ids = set(load_rule_manifest().rules)
     missing = sorted(catalog_ids - manifest_ids)
@@ -135,7 +166,7 @@ def load_rule_registry() -> dict[str, list[dict[str, Any]]]:
             'Rule catalog/manifest mismatch. '
             f'Missing in manifest: {missing[:10]}; orphan manifest entries: {orphan[:10]}.'
         )
-    return {'core': core, 'soft': soft, 'all': [*core, *soft], 'vkrcheck': VKR_RULES, 'itmo_master': itmo}
+    return {'core': core, 'soft': soft, 'all': [*core, *soft], 'vkrcheck': VKR_RULES, 'itmo_master': itmo, 'video': video}
 
 
 def parse_user_rules(value: str) -> list[dict[str, Any]]:

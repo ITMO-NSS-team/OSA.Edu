@@ -29,6 +29,7 @@ from .defaults import (
     DEFAULT_MAP_PROMPT,
     DEFAULT_PROFILE,
     DEFAULT_PROMPT,
+    DEFAULT_VIDEO_PROMPT,
     MODELS,
     model_definition,
 )
@@ -135,6 +136,7 @@ async def health():
         "host": host_status,
         "defaults": {
             "prompt": DEFAULT_PROMPT,
+            "videoPrompt": DEFAULT_VIDEO_PROMPT,
             "mapPrompt": DEFAULT_MAP_PROMPT,
             "additionalCriteria": DEFAULT_ADDITIONAL_CRITERIA,
             "profile": DEFAULT_PROFILE,
@@ -149,6 +151,7 @@ async def health():
             "softCount": len(registry["soft"]),
             "fullCount": len(registry["all"]),
             "itmoMasterCount": len(registry["itmo_master"]),
+            "videoCount": len(registry["video"]),
             "retrieval": "После подтверждения карты точные правила проверяются кодом, языковые — через полный поиск коротких кандидатов и LLM-судью, содержательные — по назначенным разделам документа.",
         },
         "normcontrol": {
@@ -362,11 +365,13 @@ async def create_job_endpoint(
         return _error(400, "Неизвестный набор правил.")
     selected_profile = profile
     semantic_prompt = (prompt or DEFAULT_PROMPT).strip()
+    if selected_profile == "video" and semantic_prompt == DEFAULT_PROMPT:
+        semantic_prompt = DEFAULT_VIDEO_PROMPT
     map_prompt = (mapPrompt or DEFAULT_MAP_PROMPT).strip()
     from .rules.registry import map_prompt_for_profile
     map_prompt = map_prompt_for_profile(map_prompt, selected_profile)
     additional = additionalCriteria.strip()
-    if len(semantic_prompt) < 300 or len(map_prompt) < 300:
+    if len(semantic_prompt) < 300 or (selected_profile != "video" and len(map_prompt) < 300):
         return _error(400, "Промпты слишком короткие для строгого JSON-режима.")
 
     # Validate names before creating any files so a bad item cannot leave earlier uploads behind.
@@ -374,10 +379,10 @@ async def create_job_endpoint(
     for upload in files:
         original_name = _sanitize(upload.filename or "document")
         suffix = Path(original_name).suffix.lower()
-        if suffix not in {".pdf", ".docx"}:
+        if suffix not in ({".pdf"} if selected_profile == "video" else {".pdf", ".docx"}):
             for item in files:
                 await item.close()
-            return _error(400, "Поддерживаются только PDF и DOCX.")
+            return _error(400, "Для видеодоклада загрузите PDF с текстовым слоем." if selected_profile == "video" else "Поддерживаются только PDF и DOCX.")
         validated.append((upload, original_name, suffix))
 
     prepared: list[dict[str, Any]] = []
