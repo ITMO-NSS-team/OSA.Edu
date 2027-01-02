@@ -68,6 +68,8 @@ The platform keeps the paper's report–code workflow separate from other academ
 
 - **Formal Review / Norm Control.** Sends a PDF to an external Auto Norm Control MCP workflow, tracks attempts and errors, and returns the generated PDF report ([`backend/app/normcontrol/`](backend/app/normcontrol/)).
 
+- **Presentation Review (MVP).** Checks PDF slides against `rules-data/presentation_criteria.csv`, preserves text and slide geometry, validates findings against source evidence, and exports a user-facing PDF report and a reusable JSON result. See [setup, pipeline, and API](docs/presentation_checks.md).
+
 ---
 
 ## OSA.Edu Workbench (Demo)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import uuid
@@ -59,6 +60,7 @@ from .reproducibility.store import recover_reproducibility_jobs
 from .repository_quality.queue import start_repository_quality_queue
 from .repository_quality.router import router as repository_quality_router
 from .repository_quality.store import recover_repository_quality_jobs
+from .presentations.router import router as presentations_router, get_queue as get_presentations_queue
 from .video_analysis.queue import start_video_analysis_queue
 from .video_analysis.router import router as video_analysis_router
 from .video_analysis.store import recover_video_analysis_jobs
@@ -96,7 +98,13 @@ async def lifespan(_app: FastAPI):
     start_reproducibility_queue()
     start_repository_quality_queue()
     start_video_analysis_queue()
-    yield
+    presentations_queue = get_presentations_queue()
+    await asyncio.to_thread(presentations_queue.store.recover)
+    presentations_queue.start()
+    try:
+        yield
+    finally:
+        await presentations_queue.stop()
 
 
 app = FastAPI(title="OSA.Edu API", version=APP_VERSION, lifespan=lifespan)
@@ -104,6 +112,7 @@ app.include_router(literature_router)
 app.include_router(language_router)
 app.include_router(reproducibility_router)
 app.include_router(repository_quality_router)
+app.include_router(presentations_router)
 app.include_router(video_analysis_router)
 app.add_middleware(
     CORSMiddleware,

@@ -165,6 +165,12 @@ __marimo__/
 
 /data/
 
+# Local presentation uploads and development environments
+/presentation/
+/final_presentation/
+/.venv-*/
+.DS_Store
+
 node_modules/
 
 .idea/

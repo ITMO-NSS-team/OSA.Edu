@@ -11,6 +11,7 @@ import { ReportsPage } from "./components/ReportsPage";
 import { RulesPage } from "./components/RulesPage";
 import { ReproducibilityPage } from "./components/ReproducibilityPage";
 import { RepositoryQualityPage } from "./components/RepositoryQualityPage";
+import { PresentationsPage } from "./presentations/PresentationsPage";
 import { VideoAnalysisPage } from "./components/VideoAnalysisPage";
 import type {
   CheckProfile,
@@ -28,6 +29,7 @@ type Page =
   | "language"
   | "reproducibility"
   | "repository-quality"
+  | "presentations"
   | "video-analysis"
   | "prompt"
   | "rules"
@@ -117,6 +119,7 @@ export default function App() {
     languageReview: "Проверка языка",
     reproducibility: "Проверка воспроизводимости",
     repositoryQuality: "Качество репозитория",
+    presentations: "Проверка презентаций",
     videoAnalysis: "Анализ видео",
   } : {
     loading: "Loading…",
@@ -135,6 +138,7 @@ export default function App() {
     languageReview: "Language review",
     reproducibility: "Reproducibility",
     repositoryQuality: "Repository quality",
+    presentations: "Presentation check",
     videoAnalysis: "Video analysis",
   };
 
@@ -165,6 +169,7 @@ export default function App() {
           <NavButton active={page === "repository-quality"} onClick={() => { setRoadmapTarget(null); setPage("repository-quality"); }}>{copy.repositoryQuality}</NavButton>
           <NavButton active={page === "video-analysis"} onClick={() => { setRoadmapTarget(null); setPage("video-analysis"); }}>{copy.videoAnalysis}</NavButton>
           <NavButton active={page === "language"} onClick={() => { setRoadmapTarget(null); setPage("language"); }}>{copy.languageReview}</NavButton>
+          <NavButton active={page === "presentations"} onClick={() => setPage("presentations")}>{copy.presentations}</NavButton>
         </div>
       </nav>
       <div className="header-tools">
@@ -188,6 +193,7 @@ export default function App() {
     {page === "repository-quality" && <RepositoryQualityPage initialRepository={roadmapTarget?.page === "repository-quality" ? roadmapTarget.repository : undefined} initialJobId={roadmapTarget?.page === "repository-quality" ? roadmapTarget.jobId : undefined} />}
     {page === "video-analysis" && <VideoAnalysisPage />}
     {page === "language" && <LanguagePage models={health.models} configured={health.configured} />}
+    {page === "presentations" && <PresentationsPage />}
 
     {page === "prompt" && <PromptPage rulePrompt={prompt} mapPrompt={mapPrompt} defaultRulePrompt={health.defaults.prompt} defaultMapPrompt={health.defaults.mapPrompt}
       onRulePromptChange={setPrompt} onMapPromptChange={setMapPrompt} onError={setError} />}
