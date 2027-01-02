@@ -12,6 +12,7 @@ import { RulesPage } from "./components/RulesPage";
 import { ReproducibilityPage } from "./components/ReproducibilityPage";
 import { RepositoryQualityPage } from "./components/RepositoryQualityPage";
 import { PresentationsPage } from "./presentations/PresentationsPage";
+import { VideoAnalysisPage } from "./components/VideoAnalysisPage";
 import type {
   CheckProfile,
   Health,
@@ -29,6 +30,7 @@ type Page =
   | "reproducibility"
   | "repository-quality"
   | "presentations"
+  | "video-analysis"
   | "prompt"
   | "rules"
   | "reports";
@@ -118,6 +120,7 @@ export default function App() {
     reproducibility: "Проверка воспроизводимости",
     repositoryQuality: "Качество репозитория",
     presentations: "Проверка презентаций",
+    videoAnalysis: "Анализ видео",
   } : {
     loading: "Loading…",
     checking: "running",
@@ -136,6 +139,7 @@ export default function App() {
     reproducibility: "Reproducibility",
     repositoryQuality: "Repository quality",
     presentations: "Presentation check",
+    videoAnalysis: "Video analysis",
   };
 
   function setLanguage(value: UiLanguage) { setLanguageState(value); }
@@ -163,6 +167,7 @@ export default function App() {
           <NavButton active={page === "literature"} onClick={() => { setRoadmapTarget(null); setPage("literature"); }}>{copy.literature}</NavButton>
           <NavButton active={page === "reproducibility"} onClick={() => { setRoadmapTarget(null); setPage("reproducibility"); }}>{copy.reproducibility}</NavButton>
           <NavButton active={page === "repository-quality"} onClick={() => { setRoadmapTarget(null); setPage("repository-quality"); }}>{copy.repositoryQuality}</NavButton>
+          <NavButton active={page === "video-analysis"} onClick={() => { setRoadmapTarget(null); setPage("video-analysis"); }}>{copy.videoAnalysis}</NavButton>
           <NavButton active={page === "language"} onClick={() => { setRoadmapTarget(null); setPage("language"); }}>{copy.languageReview}</NavButton>
           <NavButton active={page === "presentations"} onClick={() => setPage("presentations")}>{copy.presentations}</NavButton>
         </div>
@@ -186,6 +191,7 @@ export default function App() {
     <div hidden={page !== "literature"}><LiteraturePage models={health.models} preferredJobId={roadmapTarget?.page === "literature" ? roadmapTarget.jobId : undefined} /></div>
     {page === "reproducibility" && <ReproducibilityPage initialRepository={roadmapTarget?.page === "reproducibility" ? roadmapTarget.repository : undefined} initialJobId={roadmapTarget?.page === "reproducibility" ? roadmapTarget.jobId : undefined} />}
     {page === "repository-quality" && <RepositoryQualityPage initialRepository={roadmapTarget?.page === "repository-quality" ? roadmapTarget.repository : undefined} initialJobId={roadmapTarget?.page === "repository-quality" ? roadmapTarget.jobId : undefined} />}
+    {page === "video-analysis" && <VideoAnalysisPage />}
     {page === "language" && <LanguagePage models={health.models} configured={health.configured} />}
     {page === "presentations" && <PresentationsPage />}
 

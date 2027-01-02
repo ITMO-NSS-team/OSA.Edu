@@ -61,6 +61,9 @@ from .repository_quality.queue import start_repository_quality_queue
 from .repository_quality.router import router as repository_quality_router
 from .repository_quality.store import recover_repository_quality_jobs
 from .presentations.router import router as presentations_router, get_queue as get_presentations_queue
+from .video_analysis.queue import start_video_analysis_queue
+from .video_analysis.router import router as video_analysis_router
+from .video_analysis.store import recover_video_analysis_jobs
 from .pdf_reporting import report_to_pdf as developer_report_to_pdf
 from .queue import start_queue
 from .reporting import report_to_markdown
@@ -88,11 +91,13 @@ async def lifespan(_app: FastAPI):
     await recover_literature_jobs()
     await recover_reproducibility_jobs()
     await recover_repository_quality_jobs()
+    await recover_video_analysis_jobs()
     start_literature_queue()
     await recover_language_jobs()
     start_language_queue()
     start_reproducibility_queue()
     start_repository_quality_queue()
+    start_video_analysis_queue()
     presentations_queue = get_presentations_queue()
     await asyncio.to_thread(presentations_queue.store.recover)
     presentations_queue.start()
@@ -108,6 +113,7 @@ app.include_router(language_router)
 app.include_router(reproducibility_router)
 app.include_router(repository_quality_router)
 app.include_router(presentations_router)
+app.include_router(video_analysis_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=WEB_ORIGINS,

@@ -1,0 +1,387 @@
+{
+  "version": "2.1",
+  "project": "OSA.Edu — Multimodal Student Defense Evaluation (aligned with AI Talent Hub ITMO)",
+  "calibration_dataset": {
+    "name": "ITMO Summer NIR Defenses",
+    "n_defenses": 23,
+    "languages": ["ru", "en"],
+    "unique_slides": 404,
+    "aligned_segments": 6832
+  },
+  "evaluation_paradigm": {
+    "focus": "Evaluate confirmed problem (input), measurable impact (output), hypothesis-testing velocity, and student thinking process during live defense & Q&A — not artifact volume ('doing').",
+    "why_live_defense_matters": "Students can generate polished text, code, and slides with AI to satisfy static checklists; live defense + Q&A reveals real reasoning, ownership, and whether text is read verbatim.",
+    "human_in_the_loop": "AI has no independent stance; AI prepares evidence-linked dossiers, first-pass scores, and flags grading variance, while the human expert makes the final judgment and handles appeals.",
+    "evidence_rule": "Every claim, blocker, and criterion score must cite an exact timestamp (start..end) and slide_number from unified_timeline."
+  },
+  "admission_blockers": [
+    {
+      "code": "ai_central_contribution",
+      "required": true,
+      "description": "AI/ML is a central contribution of the project, not a superficial wrapper."
+    },
+    {
+      "code": "ai_tools_disclosure_human_vs_ai",
+      "required": true,
+      "description": "Explicit separation of what the student did personally vs what AI tools generated or executed."
+    },
+    {
+      "code": "defense_propositions_stated",
+      "required": true,
+      "description": "Clear testable hypotheses and defense propositions ('what exactly was proven', not just 'built a system')."
+    },
+    {
+      "code": "personal_contribution_verified",
+      "required": true,
+      "description": "Clear personal contribution in team/individual work, consistent across speech, Q&A answers, and external trajectory/repo artifacts."
+    }
+  ],
+  "tracks_rubric_0_3": {
+    "scale": [0, 1, 2, 3],
+    "priority_dimensions": ["relevance_confirmed_problem", "impact_assessment"],
+    "universal_criteria": [
+      "defense_thinking_and_qa",
+      "hypothesis_testing_velocity"
+    ],
+    "tracks": {
+      "Industry": {
+        "relevance_confirmed_problem": "6+ problem confirmations, pilot in priority",
+        "practical_value": "Pilot agreed, working prototype ready",
+        "novelty": "Comparison against 2-3 analogs",
+        "impact_assessment": "Measurement methodology and decision thresholds",
+        "rd_and_quality": "Tech note, logs, risks",
+        "scale": "Deployment instructions",
+        "track_specific": null
+      },
+      "Research": {
+        "relevance_confirmed_problem": "Research gap and testable hypothesis",
+        "practical_value": "Response from scientific community",
+        "novelty": "Scientific contribution, comparison with SOTA",
+        "impact_assessment": "Experiments and thorough results analysis",
+        "rd_and_quality": "Results analytics, iteration plan",
+        "scale": "Limitations and roadmap",
+        "track_specific": "Publicity: Q1 journal, A/A* conference"
+      },
+      "Startup": {
+        "relevance_confirmed_problem": "25+ B2C or 12+ B2B customer interviews",
+        "practical_value": "Retention > 30% or 3-5 LOIs",
+        "novelty": "Unfair Advantage, external expertise",
+        "impact_assessment": "10x better than alternatives, unit economics work",
+        "rd_and_quality": "CI/CD, tests, monitoring",
+        "scale": "$1B ambition, growth plan",
+        "track_specific": "External investments"
+      },
+      "Education": {
+        "relevance_confirmed_problem": "Target audience research, clear segment focus",
+        "practical_value": "2+ scenarios, before/after metrics",
+        "novelty": "UVP, comparison against 5+ analogs",
+        "impact_assessment": "A/B test or before->after with effect size",
+        "rd_and_quality": "Tech Doc, metrics, LMS integration",
+        "scale": "Transfer package, external pilot",
+        "track_specific": "Methodological soundness"
+      }
+    }
+  },
+  "ai_governance_roles": {
+    "modes": [
+      {
+        "role": "reviewer_coach",
+        "stage": "pre_defense",
+        "outputs": [
+          "issue_map_blockers_gaps_improvements",
+          "timestamped_citations",
+          "5_to_7_likely_committee_questions_with_readiness",
+          "revision_plan"
+        ]
+      },
+      {
+        "role": "analyst_and_first_pass_reviewer",
+        "stage": "defense_checkpoint",
+        "outputs": [
+          "trajectory_dossier_linkable_to_dashboard",
+          "criteria_scores_0_3_with_citations",
+          "uncertainty_protocol_for_expert"
+        ]
+      },
+      {
+        "role": "supervisor",
+        "stage": "post_grading_calibration",
+        "outputs": [
+          "inter_rater_variance_flags",
+          "strictness_leniency_compensation_alerts",
+          "escalation_on_disagreement_delta"
+        ],
+        "escalation_rules": {
+          "independent_second_pass": true,
+          "delta_threshold_0_3_scale": 1,
+          "delta_threshold_100_scale": 5,
+          "feedback_loop": "Disagreements between AI and experts feed back into next-season criteria calibration."
+        }
+      }
+    ]
+  },
+  "tiers": {
+    "tech_filter": {
+      "affects_grade": false,
+      "description": "Recording and screen-share quality guards that prevent false penalties from bad audio or missing slides.",
+      "criteria": [
+        {
+          "code": "low_snr",
+          "modality": "audio",
+          "metric": "snr_db",
+          "operator": "<",
+          "threshold": 10.0,
+          "unit": "dB",
+          "status": "engineering"
+        },
+        {
+          "code": "quiet_mic",
+          "modality": "audio",
+          "metric": "rms_db",
+          "operator": "<",
+          "threshold": -35.0,
+          "unit": "dBFS",
+          "status": "engineering"
+        },
+        {
+          "code": "audio_clipping",
+          "modality": "audio",
+          "metric": "clipping_rate_pct",
+          "operator": ">",
+          "threshold": 0.5,
+          "unit": "%",
+          "status": "engineering"
+        },
+        {
+          "code": "low_asr_confidence",
+          "modality": "audio",
+          "metric": "asr_avg_logprob",
+          "operator": "<",
+          "threshold": -0.75,
+          "unit": "logprob",
+          "status": "engineering"
+        },
+        {
+          "code": "asr_hallucinations",
+          "modality": "audio",
+          "metric": "asr_hallucinations_count",
+          "operator": ">",
+          "threshold": 0,
+          "unit": "count",
+          "status": "engineering"
+        },
+        {
+          "code": "long_black_screen",
+          "modality": "video",
+          "metric": "black_screen_sec",
+          "operator": ">",
+          "threshold": 30.0,
+          "unit": "sec",
+          "status": "engineering"
+        }
+      ]
+    },
+    "core_signals": {
+      "affects_grade": true,
+      "evaluated_by": "LLM first pass + human expert final decision (ITMO AI Talent Hub rubric)",
+      "criteria": [
+        {
+          "code": "verbatim_reading_slide_rouge2",
+          "rubric_block": "independent_speaking_no_reading",
+          "modality": "multimodal",
+          "metric": "rouge2_f1",
+          "scope": "per_text_slide",
+          "operator": ">=",
+          "threshold": 0.15,
+          "status": "calibrated_n23",
+          "validation": {
+            "defense_max_median": 0.1835,
+            "defense_max_p90": 0.4319,
+            "defense_max_overall": 0.7704
+          },
+          "note": "Exact bigram phrasing overlap between slide OCR (ref) and student speech (hyp) on text slides (>=10 tokens)"
+        },
+        {
+          "code": "verbatim_reading_slide_rougeL",
+          "rubric_block": "independent_speaking_no_reading",
+          "modality": "multimodal",
+          "metric": "rougeL_f1_or_recall",
+          "scope": "per_text_slide",
+          "thresholds": {
+            "rougeL_f1": 0.30,
+            "rougeL_recall": 0.35
+          },
+          "status": "calibrated_n23",
+          "validation": {
+            "defense_max_f1_p90": 0.643,
+            "defense_max_f1_overall": 0.8905,
+            "defense_max_recall_overall": 0.9104
+          },
+          "note": "Longest Common Subsequence (LCS) similarity; preserves word order and resists filler insertions"
+        },
+        {
+          "code": "verbatim_reading_defense",
+          "rubric_block": "independent_speaking_no_reading",
+          "modality": "multimodal",
+          "metrics": {
+            "avg_rouge2_f1": 0.12,
+            "avg_rougeL_f1": 0.20,
+            "high_rouge_read_slides": 2
+          },
+          "status": "calibrated_n23_p90",
+          "validation": {
+            "avg_rouge2_f1": {"median": 0.034, "p75": 0.0607, "p90": 0.1195, "max": 0.1497, "spearman_r_fillers": -0.419, "p_fillers": 0.0465},
+            "avg_rougeL_f1": {"median": 0.113, "p75": 0.137, "p90": 0.2117, "max": 0.2839, "spearman_r_fillers": -0.434, "p_fillers": 0.0386},
+            "avg_rougeL_stem_f1": {"median": 0.1322, "p75": 0.1558, "p90": 0.2229, "max": 0.3141, "spearman_r_fillers": -0.476, "p_fillers": 0.0216},
+            "quadrant_n23": {
+              "independent_expressive": 9,
+              "notes_reading_monotone": 8,
+              "slide_reading_rougeL": 4,
+              "both_monotone_and_slide": 2
+            }
+          }
+        },
+        {
+          "code": "possible_reading_from_notes",
+          "rubric_block": "independent_speaking_no_reading",
+          "modality": "audio",
+          "metric": "pitch_std_semitones",
+          "operator": "<",
+          "threshold": 1.8,
+          "unit": "semitones",
+          "status": "calibrated_n23",
+          "validation": {
+            "roc_auc": 0.634,
+            "youden_best_thr": 1.83
+          }
+        },
+        {
+          "code": "high_qa_answer_latency",
+          "rubric_block": "qa_defense",
+          "modality": "audio",
+          "metric": "avg_answer_latency_sec",
+          "operator": ">",
+          "threshold": 5.0,
+          "unit": "sec",
+          "status": "engineering"
+        },
+        {
+          "code": "qa_tempo_drop",
+          "rubric_block": "qa_defense",
+          "modality": "audio",
+          "metric": "wpm_ratio_qa_vs_pres",
+          "operator": "<",
+          "threshold": 0.7,
+          "unit": "ratio",
+          "status": "engineering"
+        },
+        {
+          "code": "qa_reasoning_and_revisits",
+          "rubric_block": "qa_defense",
+          "modality": "multimodal",
+          "inputs": ["qa_dialogue", "qa_revisited_slides", "qa_student_wpm", "student_qa_share_pct"],
+          "status": "llm_evaluated",
+          "validation": {
+            "qa_student_wpm_spearman_r": 0.68
+          },
+          "note": "Assesses how the student thinks when solving the problem and defends choices under live questioning."
+        },
+        {
+          "code": "problem_hypothesis_impact_logic",
+          "rubric_block": "understanding_and_impact",
+          "modality": "multimodal",
+          "inputs": ["unified_timeline", "slides_outline", "active_pres_duration_sec"],
+          "status": "llm_evaluated",
+          "note": "Evaluates confirmed problem, hypothesis-verification cycles, measurable impact, and clear human-vs-AI boundary."
+        }
+      ]
+    },
+    "soft_tips": {
+      "affects_grade": false,
+      "description": "Gentle delivery and slide-design tips that never penalize the final grade.",
+      "criteria": [
+        {
+          "code": "slow_tempo",
+          "modality": "audio",
+          "metric": "speech_rate_wpm",
+          "operator": "<",
+          "threshold": 93.5,
+          "unit": "WPM",
+          "status": "calibrated_n23",
+          "validation": {
+            "roc_auc": 0.76,
+            "f1": 0.4
+          }
+        },
+        {
+          "code": "fast_tempo",
+          "modality": "audio",
+          "metric": "speech_rate_wpm",
+          "operator": ">",
+          "threshold": 115.8,
+          "unit": "WPM",
+          "status": "calibrated_n23",
+          "validation": {
+            "roc_auc": 0.93,
+            "f1": 0.571
+          }
+        },
+        {
+          "code": "high_fillers",
+          "modality": "audio",
+          "metric": "fillers_percent",
+          "operator": ">",
+          "threshold": 1.59,
+          "unit": "%",
+          "status": "calibrated_n23",
+          "validation": {
+            "roc_auc": 0.63,
+            "f1": 0.696
+          }
+        },
+        {
+          "code": "frequent_pauses",
+          "modality": "audio",
+          "metrics": {
+            "pauses_per_min": 0.97,
+            "pause_ratio_pct": 3.9
+          },
+          "status": "calibrated_n23",
+          "validation": {
+            "roc_auc": 0.88,
+            "f1": 0.625,
+            "spearman_r_overall_speech": -0.42
+          }
+        },
+        {
+          "code": "overloaded_slides",
+          "modality": "video",
+          "rule": "ocr_words >= 110 OR (ocr_words >= 80 AND duration_sec < 35)",
+          "status": "empirical_n23",
+          "validation": {
+            "spearman_r_manual_qa": 0.386,
+            "note": "Positive correlation with Q&A confidence confirms slide density must remain a soft design tip, not a grade penalty."
+          }
+        },
+        {
+          "code": "slow_slide_pacing",
+          "modality": "video",
+          "metric": "sec_per_slide",
+          "operator": ">",
+          "threshold": 60.0,
+          "unit": "sec/slide",
+          "status": "empirical_n23"
+        },
+        {
+          "code": "fast_slide_pacing",
+          "modality": "video",
+          "metric": "sec_per_slide",
+          "operator": "<",
+          "threshold": 12.0,
+          "unit": "sec/slide",
+          "status": "engineering"
+        }
+      ]
+    }
+  }
+}
