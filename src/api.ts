@@ -17,6 +17,9 @@ import type {
   RepositoryQualityStatus,
   Rule,
   StructureDetails,
+  VideoAnalysisJob,
+  VideoAnalysisResult,
+  VideoAnalysisRuntime,
 } from "./types";
 
 const API = (
@@ -157,4 +160,32 @@ export const api = {
     }),
   deleteLiteratureJob: (id: string) =>
     request<void>(`/api/literature/jobs/${id}`, { method: "DELETE" }),
+  videoAnalysisStatus: () =>
+    request<VideoAnalysisRuntime>("/api/video-analysis/status"),
+  videoAnalysisJobs: () =>
+    request<VideoAnalysisJob[]>("/api/video-analysis/jobs"),
+  videoAnalysisJob: (id: string) =>
+    request<VideoAnalysisJob>(`/api/video-analysis/jobs/${id}`),
+  createVideoAnalysisJob: (body: FormData) =>
+    request<VideoAnalysisJob>("/api/video-analysis/jobs", { method: "POST", body }),
+  cancelVideoAnalysisJob: (id: string) =>
+    request<VideoAnalysisJob>(`/api/video-analysis/jobs/${id}/cancel`, { method: "POST" }),
+  retryVideoAnalysisJob: (id: string) =>
+    request<VideoAnalysisJob>(`/api/video-analysis/jobs/${id}/retry`, { method: "POST" }),
+  deleteVideoAnalysisJob: (id: string) =>
+    request<void>(`/api/video-analysis/jobs/${id}`, { method: "DELETE" }),
+  videoAnalysisResult: (id: string) =>
+    request<VideoAnalysisResult>(`/api/video-analysis/jobs/${id}/result`),
+  videoAnalysisReportJsonUrl: (id: string) =>
+    `${API}/api/video-analysis/jobs/${id}/report.json`,
+  videoAnalysisReportMdUrl: (id: string) =>
+    `${API}/api/video-analysis/jobs/${id}/report.md`,
+  videoAnalysisReportsZipUrl: (id: string) =>
+    `${API}/api/video-analysis/jobs/${id}/reports.zip`,
+  videoAnalysisDefenseMdUrl: (id: string, index: number) =>
+    `${API}/api/video-analysis/jobs/${id}/defenses/${index}/report.md`,
+  videoAnalysisDefenseJsonUrl: (id: string, index: number) =>
+    `${API}/api/video-analysis/jobs/${id}/defenses/${index}/report.json`,
+  videoAnalysisDefenseClipUrl: (id: string, index: number) =>
+    `${API}/api/video-analysis/jobs/${id}/defenses/${index}/clip`,
 };
